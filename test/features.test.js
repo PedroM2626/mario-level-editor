@@ -365,26 +365,25 @@ test('live: gdbPacket computes valid RSP checksum', () => {
   assert.strictEqual(gdbPacket('m209a47c,4'), '$m209a47c,4#97');
 });
 
-test('sm64ds-port: patchRomdata patches overlay objects and updates manifest SHA-256', () => {
-  const crypto = require('crypto'), { patchRomdata } = require('../sm64ds-port');
-  const ov = Buffer.alloc(64);
-  ov.writeUInt16LE(42, 16); ov.writeInt16LE(100, 18); ov.writeInt16LE(200, 20); ov.writeInt16LE(300, 22);
-  const romdata = Buffer.concat([Buffer.alloc(32), ov]);
-  const manifest = `# romdata-manifest v1 0000 96\npart\tov014\t32\t64\t0000\n`;
+test('sm64ds-port: buildLvlm encodes valid LVLM v1 sections for moved/added objects and skybox', () => {
+  const { buildLvlm } = require('../sm64ds-port');
+  const tbl = {};
   const fakeDs = {
     known: s => s,
-    stage: () => ({ number: 6 }),
-    placed: () => [{ id: 'stage-6|0|0', kind: 0, object: 42, size: 16, position: [100, 200, 300], yaw: 0, args: [0, 0, 0] }],
-    settled: item => ({ args: item.args, star: 0 }),
+    stage: () => ({ number: 6, tables: [tbl] }),
+    placed: () => [{ id: 'stage-6|0|0', kind: 0, object: 42, size: 16, table: tbl, star: 0, position: [100, 200, 300], yaw: 0, args: [0, 0, 0] }],
+    item: () => ({ kind: 5, object: 10, size: 8, star: 0, args: [3] }),
+    settled: item => ({ args: item.args, star: item.star }),
   };
-  const res = patchRomdata(romdata, manifest, fakeDs, {
+  const res = buildLvlm(fakeDs, {
     base: 'stage-6',
     edits: { 'stage-6|0|0': { transform: { position: [500, 600, 700], rotation: [0, 90, 0], scale: [1, 1, 1] } } },
+    added: [{ source: { id: 'stage-6|5|1' }, transform: { position: [10, 20, 30], rotation: [0, 0, 0], scale: [1, 1, 1] } }],
+    sky: '4',
   });
-  assert.strictEqual(res.patched, 1);
-  assert.strictEqual(res.romdata.readInt16LE(32 + 18), 500);
-  assert.strictEqual(res.romdata.readInt16LE(32 + 20), 600);
-  assert.strictEqual(res.romdata.readInt16LE(32 + 22), 700);
-  const wantTotal = crypto.createHash('sha256').update(res.romdata).digest('hex');
-  assert.ok(res.manifest.includes(wantTotal));
+  assert.strictEqual(res.sections, 3);
+  assert.strictEqual(res.data.toString('ascii', 0, 4), 'LVLM');
+  assert.strictEqual(res.data[4], 1); // version
+  assert.strictEqual(res.data[5], 6); // level 6
+  assert.strictEqual(res.data.readUInt16LE(6), 3); // 3 sections
 });

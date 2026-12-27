@@ -1,160 +1,159 @@
 'use strict';
 // Integrates the native Super Mario 64 DS PC Port (tangosdev/sm64ds-decomp, walk_window.exe)
-// into the level editor: clones romdata.bin into an isolated SM64DS_ASSET_ROOT, patches the
-// stage's overlay (ov008 + stageNumber) with moved/removed objects & start position, updates
-// romdata.manifest SHA-256 hashes, and launches walk_window.exe straight into the stage at 60+ FPS HD.
-const fs = require('fs'), path = require('path'), crypto = require('crypto');
+// using its official LVLM stage-mod format (mods/level-editor/stage/level_XX.lvlm + SM64DS_ROMHACK=level-editor).
+// Never modifies romdata.bin, so all 52 stages pass integrity checks and support moved, removed,
+// and ADDED objects (standard + simple), start position, skybox, and Red Switch unlock at 60+ FPS HD.
+const fs = require('fs'), path = require('path');
 const { start } = require('./emulator');
 
-const sha256 = buf => crypto.createHash('sha256').update(buf).digest('hex');
 const s16 = v => Math.max(-32768, Math.min(32767, Math.round(v)));
 const binary = deg => Math.round(((deg % 360 + 360) % 360) * 65536 / 360) << 16 >> 16;
 
-function ensureJunction(linkPath, targetPath) {
-  if (fs.existsSync(linkPath)) return;
-  if (fs.existsSync(targetPath)) fs.symlinkSync(targetPath, linkPath, 'junction');
-}
-
-function parseManifest(text) {
-  const lines = text.split(/\r?\n/);
-  const parts = new Map();
-  for (let i = 0; i < lines.length; i++) {
-    const cols = lines[i].split('\t');
-    if (cols[0] === 'part' && cols.length >= 5) {
-      parts.set(cols[1], { line: i, offset: Number(cols[2]), size: Number(cols[3]), hash: cols[4] });
-    }
-  }
-  return { lines, parts };
-}
-
-function patchRomdata(romdata, manifestText, ds, project) {
-  const name = ds.known(project.base), stage = ds.stage(name);
-  const ovName = `ov${String(8 + stage.number).padStart(3, '0')}`;
-  const { lines, parts } = parseManifest(manifestText);
-  const part = parts.get(ovName);
-  const out = Buffer.from(romdata);
-  if (!part) return { romdata: out, manifest: manifestText, patched: 0 };
-
-  const ov = out.subarray(part.offset, part.offset + part.size);
-  const items = new Map(ds.placed(name).map(o => [o.id, o]));
-  let patched = 0;
-
-  const makeKey = item => {
+function encodeObject(item, pos, yawDeg, args) {
+  if (item.kind === 5) {
     const b = Buffer.alloc(8);
-    b.writeUInt16LE(item.kind === 5 ? (item.object | item.args[0] << 9) : item.object, 0);
-    b.writeInt16LE(s16(item.position[0]), 2);
-    b.writeInt16LE(s16(item.position[1]), 4);
-    b.writeInt16LE(s16(item.position[2]), 6);
+    b.writeUInt16LE((item.object & 0x1ff) | ((args[0] & 0x7f) << 9), 0);
+    b.writeInt16LE(s16(pos[0]), 2);
+    b.writeInt16LE(s16(pos[1]), 4);
+    b.writeInt16LE(s16(pos[2]), 6);
     return b;
+  }
+  const b = Buffer.alloc(16);
+  b.writeUInt16LE(item.object & 0xffff, 0);
+  b.writeInt16LE(s16(pos[0]), 2);
+  b.writeInt16LE(s16(pos[1]), 4);
+  b.writeInt16LE(s16(pos[2]), 6);
+  b.writeInt16LE(s16(args[1] || 0), 8);
+  b.writeInt16LE(binary(yawDeg || 0), 10);
+  b.writeInt16LE(s16(args[2] || 0), 12);
+  b.writeUInt16LE((args[0] || 0) & 0xffff, 14);
+  return b;
+}
+
+// Builds an official LVLM v1 level-edits binary for walk_window.exe.
+function buildLvlm(ds, project) {
+  const name = ds.known(project.base), stage = ds.stage(name);
+  const placed = ds.placed(name), edits = project.edits || {}, added = project.added || [];
+  // stage.tables[0] is the misc table (scope 255); stage.tables[1..] are areas 0..7.
+  const scopeOf = tbl => { const i = stage.tables.indexOf(tbl); return i <= 0 ? 255 : i - 1; };
+  const sections = []; // { scope, type, star, entries: Buffer[] }
+
+  // Group all placed + added objects by (area, kind, star), applying edits/removals/additions.
+  const groups = new Map(); // key "area|kind|star" -> { scope, type, star, entries: Buffer[], dirty: bool }
+  const bucket = (scope, type, star) => {
+    const k = `${scope}|${type}|${star}`;
+    let g = groups.get(k);
+    if (!g) groups.set(k, g = { scope, type, star, entries: [], dirty: false });
+    return g;
   };
 
-  for (const [id, edit] of Object.entries(project.edits || {})) {
-    if (id === `${name}|start|0` && edit.transform) {
-      const st = ds.start(name);
-      if (st && st.at !== null) {
-        const key = Buffer.alloc(6);
-        key.writeInt16LE(s16(st.position[0]), 0);
-        key.writeInt16LE(s16(st.position[1]), 2);
-        key.writeInt16LE(s16(st.position[2]), 4);
-        const idx = ov.indexOf(key);
-        if (idx >= 2 && idx + 12 <= ov.length) {
-          ov.writeInt16LE(s16(edit.transform.position[0]), idx);
-          ov.writeInt16LE(s16(edit.transform.position[1]), idx + 2);
-          ov.writeInt16LE(s16(edit.transform.position[2]), idx + 4);
-          ov.writeInt16LE(binary(edit.transform.rotation[1]), idx + 8);
-          patched++;
-        }
-      }
-      continue;
-    }
-    const item = items.get(id);
-    if (!item) continue;
-    const key = makeKey(item), idx = ov.indexOf(key);
-    if (idx < 0 || idx + item.size > ov.length) continue;
-    if (edit.removed) {
-      ov.writeInt16LE(-30000, idx + 4); // drop below world bounds while keeping overlay size/pointers intact
-      patched++;
-      continue;
-    }
-    const { args } = ds.settled(item, edit.values);
-    const t = edit.transform || { position: item.position, rotation: [0, item.yaw, 0] };
-    if (item.kind === 5) {
-      ov.writeUInt16LE(item.object | (args[0] << 9), idx);
+  for (const item of placed) {
+    if (item.kind !== 0 && item.kind !== 5) continue;
+    const area = scopeOf(item.table);
+    const edit = edits[item.id];
+    if (edit?.removed) { bucket(area, item.kind, item.star).dirty = true; continue; }
+    if (edit) {
+      const { args, star } = ds.settled(item, edit.values);
+      const t = edit.transform || { position: item.position, rotation: [0, item.yaw, 0] };
+      if (star !== item.star) bucket(area, item.kind, item.star).dirty = true;
+      const g = bucket(area, item.kind, star);
+      g.dirty = true;
+      g.entries.push(encodeObject(item, t.position, t.rotation[1], args));
     } else {
-      ov.writeUInt16LE(item.object, idx);
-      ov.writeInt16LE(args[1], idx + 8);
-      ov.writeInt16LE(binary(t.rotation[1]), idx + 10);
-      ov.writeInt16LE(args[2], idx + 12);
-      ov.writeUInt16LE(args[0], idx + 14);
+      bucket(area, item.kind, item.star).entries.push(encodeObject(item, item.position, item.yaw, item.args));
     }
-    ov.writeInt16LE(s16(t.position[0]), idx + 2);
-    ov.writeInt16LE(s16(t.position[1]), idx + 4);
-    ov.writeInt16LE(s16(t.position[2]), idx + 6);
-    patched++;
   }
 
-  if (patched > 0) {
-    // Update manifest hashes for total romdata.bin, the modified part, and any sym inside its byte range.
-    lines[0] = `# romdata-manifest v1 ${sha256(out)} ${out.length}`;
-    const pStart = part.offset, pEnd = part.offset + part.size;
-    for (let i = 1; i < lines.length; i++) {
-      const cols = lines[i].split('\t');
-      if (cols[0] === 'part' && cols[1] === ovName) {
-        cols[4] = sha256(out.subarray(pStart, pEnd));
-        lines[i] = cols.join('\t');
-      } else if (cols[0] === 'sym' && cols.length >= 6) {
-        const sOff = Number(cols[3]), sLen = Number(cols[4]);
-        if (sOff >= pStart && sOff + sLen <= pEnd) {
-          cols[5] = sha256(out.subarray(sOff, sOff + sLen));
-          lines[i] = cols.join('\t');
-        }
+  for (const add of added) {
+    if (!add?.source?.id || String(add.source.id).includes('|spot|')) continue;
+    try {
+      const source = ds.item(add.source.id);
+      if (source.kind !== 0 && source.kind !== 5) continue;
+      const { args, star } = ds.settled(source, add.values);
+      // Place in the nearest existing object's area (or area 0)
+      let area = stage.tables.length > 1 ? 0 : 255, bestD = Infinity;
+      for (const o of placed) {
+        const d = Math.hypot(o.position[0] - add.transform.position[0], o.position[1] - add.transform.position[1], o.position[2] - add.transform.position[2]);
+        if (d < bestD) { bestD = d; area = scopeOf(o.table); }
       }
+      const g = bucket(area, source.kind, star);
+      if (g.entries.length < 255) {
+        g.dirty = true;
+        g.entries.push(encodeObject(source, add.transform.position, add.transform.rotation[1], args));
+      }
+    } catch (_) { /* skip incompatible added object */ }
+  }
+
+  for (const g of groups.values()) {
+    if (g.dirty && g.entries.length <= 255) sections.push(g);
+  }
+
+  // Stage skybox property (type 240, scope 255, star 0; entry = [field=0, skyId, padLo=0, padHi=0]).
+  if (project.sky !== undefined && project.sky !== '') {
+    const sky = Number(project.sky);
+    if (Number.isInteger(sky) && sky >= 0 && sky <= 10) {
+      const prop = Buffer.from([0, sky, 0, 0]);
+      sections.push({ scope: 255, type: 240, star: 0, entries: [prop] });
     }
   }
-  return { romdata: out, manifest: lines.join('\n'), patched, stageNumber: stage.number };
+
+  if (!sections.length) return { data: null, sections: 0, stageNumber: stage.number };
+
+  const chunks = [];
+  const head = Buffer.alloc(8);
+  head.write('LVLM', 0, 'ascii');
+  head[4] = 1; // version 1
+  head[5] = stage.number & 0xff;
+  head.writeUInt16LE(sections.length, 6);
+  chunks.push(head);
+
+  for (const s of sections) {
+    const sh = Buffer.alloc(6);
+    sh[0] = s.scope & 0xff;
+    sh[1] = s.type & 0xff;
+    sh[2] = s.star & 0xff;
+    sh[3] = 0; // reserved
+    sh.writeUInt16LE(s.entries.length, 4);
+    chunks.push(sh, ...s.entries);
+  }
+
+  return { data: Buffer.concat(chunks), sections: sections.length, stageNumber: stage.number };
 }
 
-async function playNative({ program, root, ds, project, star = 1, volume = 100 }) {
+async function playNative({ program, ds, project, star = 1, volume = 100 }) {
   const assetRoot = path.dirname(program);
-  const srcAssets = path.join(assetRoot, 'build', 'assets');
-  const srcRomdata = path.join(srcAssets, 'romdata.bin');
-  const srcManifest = path.join(srcAssets, 'romdata.manifest');
-  if (!fs.existsSync(srcRomdata) || !fs.existsSync(srcManifest)) {
+  const srcRomdata = path.join(assetRoot, 'build', 'assets', 'romdata.bin');
+  if (!fs.existsSync(srcRomdata)) {
     throw new Error(`Tango SM64DS PC port assets are not extracted in ${assetRoot}. Run extract_assets.ps1 with a European (ASMP) ROM first.`);
   }
 
-  const dstAssets = path.join(root, 'build', 'assets');
-  fs.mkdirSync(dstAssets, { recursive: true });
-  for (const folder of ['extracted', 'hd_ui', 'music']) ensureJunction(path.join(root, folder), path.join(assetRoot, folder));
-  for (const file of fs.readdirSync(srcAssets)) {
-    if (file === 'romdata.bin' || file === 'romdata.manifest') continue;
-    const dst = path.join(dstAssets, file);
-    if (!fs.existsSync(dst)) fs.copyFileSync(path.join(srcAssets, file), dst);
+  const { data, sections, stageNumber } = buildLvlm(ds, project);
+  const modDir = path.join(assetRoot, 'mods', 'level-editor');
+  const stageDir = path.join(modDir, 'stage');
+  fs.rmSync(stageDir, { recursive: true, force: true });
+  if (data) {
+    fs.mkdirSync(stageDir, { recursive: true });
+    fs.writeFileSync(path.join(modDir, 'mod.json'), JSON.stringify({
+      id: 'level-editor', name: 'Mario Level Editor', version: '1.0.0', kind: 'files', type: 'romhack', game: 'sm64ds', api: 1,
+    }, null, 2));
+    fs.writeFileSync(path.join(stageDir, `level_${String(stageNumber).padStart(2, '0')}.lvlm`), data);
   }
-
-  const { romdata, manifest, patched, stageNumber } = patchRomdata(
-    fs.readFileSync(srcRomdata),
-    fs.readFileSync(srcManifest, 'utf8'),
-    ds,
-    project,
-  );
-  fs.writeFileSync(path.join(dstAssets, 'romdata.bin'), romdata);
-  fs.writeFileSync(path.join(dstAssets, 'romdata.manifest'), manifest);
 
   const act = Number.isInteger(star) && star >= 1 && star <= 7 ? star : 1;
   const vol = Math.max(0, Math.min(100, Math.round(Number(volume) || 100)));
   const env = {
     ...process.env,
-    SM64DS_ASSET_ROOT: root,
+    SM64DS_ASSET_ROOT: assetRoot,
     SM64DS_LEVEL: String(stageNumber),
     SM64DS_STAR_FILTER: String(act),
     SM64DS_SKIP_MENU: '1',
     SM64DS_SKIP_INTRO: '1',
     SM64DS_VOLUME: String(vol),
+    ...(data ? { SM64DS_ROMHACK: 'level-editor' } : {}),
     ...(project.unlockCaps ? { SM64DS_CAPS_SEED: '0x20000' } : {}),
   };
   const pid = await start(program, [], { name: 'walk_window.exe', setting: 'sm64dsPort', cwd: assetRoot, env, wait: 2000 });
-  return { pid, message: `SM64 DS Native PC Port (Tango HD 60+ FPS) is opening your level${patched ? ` (${patched} edits applied)` : ''}.` };
+  return { pid, message: `SM64 DS Native PC Port (Tango HD 60+ FPS) is opening your level${sections ? ` (${sections} LVLM section${sections === 1 ? '' : 's'} applied)` : ''}.` };
 }
 
-module.exports = { playNative, patchRomdata, parseManifest };
+module.exports = { playNative, buildLvlm };
