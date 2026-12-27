@@ -1,12 +1,12 @@
 # Level editor for Super Mario Galaxy, Sunshine, 64 and 64 DS
 
 One editor for these games, in the browser, on this computer only. Its screen is the World editor of
-[sms-launcher](https://github.com/chasem-dev/sms-launcher) (MIT), read from a local checkout. This folder adds
-the Galaxy side: it reads the original stages, and turns changes into a mod of table patches for the native port
+[sms-launcher](https://github.com/chasem-dev/sms-launcher) (MIT), read from a local checkout. This project adds
+the games other than Sunshine. For Galaxy it reads the original stages, and turns changes into a mod of table patches for the native port
 [Nebula](https://github.com/keepvaibin/nebula). No game file is changed, and a mod of a Galaxy 1 stage holds none.
 The other games are played as they are, in an emulator, from your own disc or cartridge. The buttons on top choose the game.
 
-Open it with `level-editor.bat`, or `node tools/level-editor/server.js` and http://127.0.0.1:8765.
+Open it with `level-editor.bat`, or `node server.js` and http://127.0.0.1:8765.
 
 ## What can be changed in Galaxy
 
@@ -76,13 +76,13 @@ Not here: each stage is played by its own game, so stages of different games can
 
 ## Setting up
 
-Needs Node 22 or later. `.local/level-editor/settings.json` (all optional but the disc folders you use):
+Needs Node 22 or later. `.local/settings.json` (all optional but the disc folders you use):
 
 ```json
 {
   "galaxyFiles": "folder with the StageData and ObjectData extracted from your own disc",
   "galaxy2Files": "the same two folders of Galaxy 2",
-  "library": "folder for converted Galaxy 2 models, .local/level-editor/library",
+  "library": "folder for converted Galaxy 2 models, .local/library",
   "sunshineDisc": "your own Super Mario Sunshine disc image, as an ISO",
   "dolphin": "your Dolphin.exe",
   "dolphinFolder": "Dolphin's own folder, for your buttons: its usual place",
@@ -99,10 +99,11 @@ Needs Node 22 or later. `.local/level-editor/settings.json` (all optional but th
 ```
 
 Relative paths are not resolved: give full ones. three.js comes from the launcher's `node_modules`, or from
-`.local/level-editor/three/three.module.js`. `build-mod.bat` builds `editor_mod.dll`, the small mod code that Play
-and Mario's physics need, and `importer.exe`, which lets Play keep converted models; levels without either are data only.
+`.local/three/three.module.js`. `build-mod.bat` builds `editor_mod.dll`, the small mod code that Play
+and Mario's physics need, and `importer.exe`, which lets Play keep converted models (give it the folder of the Nebula source and
+the batch file that sets up your C compiler, if they are not in `.local`); levels without either are data only.
 
-Levels, exports, caches and the play folder are all in `.local/level-editor/`. Mods exported there go in Nebula's
+Levels, exports, caches and the play folder are all in `.local/`. Mods exported there go in Nebula's
 mods folder; one that has code must be allowed on Nebula's Mods page.
 
 ## Limits
@@ -140,5 +141,14 @@ stand before Nebula's converter while Play runs, in a folder of links to the ins
 `n64.js`, `nds.js` and `bmd.js` read those cartridges' files, and `mesh.js` puts their models in the page's form.
 `dolphin.js` and `emulator.js` start the emulators.
 
-Tests: `node --test tools/level-editor/test/editor.test.js tools/level-editor/test/cartridges.test.js` (made-up stages and
+Tests: `node --test test/editor.test.js test/cartridges.test.js` (made-up stages and
 cartridges, no game files).
+
+## Related projects
+
+- [smg-rl](https://github.com/PedroM2626/smg-rl): agents that learn to play Super Mario Galaxy. The editor began there.
+- [mario64ds-rl](https://github.com/PedroM2626/mario64ds-rl): agents that learn to play Super Mario 64 DS.
+
+## License
+
+[MIT](LICENSE). What it reads and starts at run time has licenses of its own: see the [notices](THIRD_PARTY_NOTICES.md).

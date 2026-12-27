@@ -7,9 +7,9 @@ const { Galaxy, modId } = require('./galaxy');
 const { play } = require('./play');
 const dolphin = require('./dolphin'), emulator = require('./emulator');
 
-const ROOT = path.resolve(__dirname, '../..'), LOCAL = path.join(ROOT, '.local');
+const LOCAL = path.join(__dirname, '.local');
 function settings() {
-  const home = path.join(LOCAL, 'level-editor'), file = path.join(home, 'settings.json');
+  const home = LOCAL, file = path.join(home, 'settings.json');
   let saved = {};
   try { saved = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (error) { if (error.code !== 'ENOENT') throw new Error(`${file}: ${error.message}`); }
   return { home, port: 8765, launcher: path.join(LOCAL, 'sms-launcher-src'), galaxyFiles: '', galaxy2Files: '', library: path.join(home, 'library'), sunshineDisc: '', dolphin: '', dolphinFolder: path.join(process.env.APPDATA || home, 'Dolphin Emulator'), sm64Rom: '', sm64Source: '', mupen64plus: '', sm64dsRom: '', desmume: '', nebulaSource: path.join(LOCAL, 'nebula-release-src'),
@@ -25,10 +25,10 @@ const leftOut = list => list?.length ? ` Left out, for Galaxy 1's engine has not
 function createApp(config) {
   const games = {}, cache = path.join(config.home, 'cache'), exports = path.join(config.home, 'exports');
   const open = {
-    galaxy: () => { if (!config.galaxyFiles) throw new Error('Set galaxyFiles in .local/level-editor/settings.json to the folder with the extracted StageData and ObjectData.'); return new Galaxy({ launcher: config.launcher, files: config.galaxyFiles, files2: config.galaxy2Files, nebulaSource: config.nebulaSource, nebulaInstall: config.nebulaInstall, cache }); },
-    sunshine: () => { if (!config.sunshineDisc) throw new Error('Set sunshineDisc in .local/level-editor/settings.json to your Super Mario Sunshine disc image.'); const { Sunshine } = require('./sunshine'); fs.mkdirSync(cache, { recursive: true }); return new Sunshine({ launcher: config.launcher, disc: config.sunshineDisc, cache }); },
-    sm64: () => { if (!config.sm64Rom) throw new Error('Set sm64Rom in .local/level-editor/settings.json to your own Super Mario 64 ROM.'); const { Sm64 } = require('./sm64'); return new Sm64({ rom: config.sm64Rom, source: config.sm64Source }); },
-    sm64ds: () => { if (!config.sm64dsRom) throw new Error('Set sm64dsRom in .local/level-editor/settings.json to your own Super Mario 64 DS ROM.'); const { Sm64ds } = require('./sm64ds'); return new Sm64ds({ rom: config.sm64dsRom }); },
+    galaxy: () => { if (!config.galaxyFiles) throw new Error('Set galaxyFiles in .local/settings.json to the folder with the extracted StageData and ObjectData.'); return new Galaxy({ launcher: config.launcher, files: config.galaxyFiles, files2: config.galaxy2Files, nebulaSource: config.nebulaSource, nebulaInstall: config.nebulaInstall, cache }); },
+    sunshine: () => { if (!config.sunshineDisc) throw new Error('Set sunshineDisc in .local/settings.json to your Super Mario Sunshine disc image.'); const { Sunshine } = require('./sunshine'); fs.mkdirSync(cache, { recursive: true }); return new Sunshine({ launcher: config.launcher, disc: config.sunshineDisc, cache }); },
+    sm64: () => { if (!config.sm64Rom) throw new Error('Set sm64Rom in .local/settings.json to your own Super Mario 64 ROM.'); const { Sm64 } = require('./sm64'); return new Sm64({ rom: config.sm64Rom, source: config.sm64Source }); },
+    sm64ds: () => { if (!config.sm64dsRom) throw new Error('Set sm64dsRom in .local/settings.json to your own Super Mario 64 DS ROM.'); const { Sm64ds } = require('./sm64ds'); return new Sm64ds({ rom: config.sm64dsRom }); },
   };
   const lib = game => games[game] ||= open[game]();
   const code = path.join(config.home, 'editor_mod.dll');

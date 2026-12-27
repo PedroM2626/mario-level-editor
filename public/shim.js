@@ -32,5 +32,5 @@
     button.classList.toggle('active', button.dataset.game === wanted);
     button.addEventListener('click', () => { if (button.dataset.game !== wanted) location.search = `?game=${button.dataset.game}`; });
   }
-  ask('games').then(ready => { for (const [game, setting] of [['sunshine', 'sunshineDisc'], ['sm64', 'sm64Rom'], ['sm64ds', 'sm64dsRom']]) if (!ready[game]) { const button = document.querySelector(`[data-game="${game}"]`); button.disabled = true; button.title = `Set ${setting} in .local/level-editor/settings.json to your own copy of the game first.`; } }).catch(() => {});
+  ask('games').then(ready => { for (const [game, setting] of [['sunshine', 'sunshineDisc'], ['sm64', 'sm64Rom'], ['sm64ds', 'sm64dsRom']]) if (!ready[game]) { const button = document.querySelector(`[data-game="${game}"]`); button.disabled = true; button.title = `Set ${setting} in .local/settings.json to your own copy of the game first.`; } }).catch(() => {});
 })();

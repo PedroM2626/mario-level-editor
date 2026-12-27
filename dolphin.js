@@ -83,7 +83,7 @@ function write({ disc, gameId, scene, area, episode, data, dol, root }) {
 }
 
 async function play({ dolphin, owner, root, ...level }) {
-  if (!dolphin || !fs.existsSync(dolphin)) throw new Error('Set dolphin in .local/level-editor/settings.json to your Dolphin.exe.');
+  if (!dolphin || !fs.existsSync(dolphin)) throw new Error('Set dolphin in .local/settings.json to your Dolphin.exe.');
   const start = write({ root, ...level }), user = path.join(root, 'user');
   profile(user, owner);
   const game = spawn(dolphin, ['--batch', '--user', user, '--exec', start], { cwd: root, detached: true, stdio: 'ignore' });

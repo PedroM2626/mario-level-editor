@@ -4,7 +4,7 @@ const fs = require('fs'), path = require('path');
 const { spawn } = require('child_process');
 
 async function start(program, args, { name, setting, cwd = path.dirname(program), wait = 1500 }) {
-  if (!program || !fs.existsSync(program)) throw new Error(`Set ${setting} in .local/level-editor/settings.json to your ${name}.`);
+  if (!program || !fs.existsSync(program)) throw new Error(`Set ${setting} in .local/settings.json to your ${name}.`);
   const game = spawn(program, args, { cwd, detached: true, stdio: 'ignore' });
   let failed = null;
   game.on('error', error => { failed = error; });
