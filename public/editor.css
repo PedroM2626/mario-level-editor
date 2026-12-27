@@ -46,9 +46,9 @@ input.gx-changed, .gx-table.gx-changed { border-color: #1f7fd0 !important; backg
 .gx-physics .gx-row { break-inside: avoid; padding-bottom: 4px; border-bottom: 1px solid #e6eeee; }
 .gx-values { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; max-width: 250px; }
 .gx-physics input { width: 54px; }
-html:not([data-game="sunshine"]) .world-toolbar { flex-wrap: wrap; height: auto; row-gap: 6px; }
-html:not([data-game="sunshine"]) .world-toolbar-spacer { flex: 1 1 0; }
-html:not([data-game="sunshine"]) #world-undo { margin-left: auto; }
+.world-toolbar { flex-wrap: wrap; height: auto; row-gap: 6px; }
+.world-toolbar-spacer { flex: 1 1 0; }
+#world-undo { margin-left: auto; }
 .gx-row select { max-width: 150px; padding: 4px 6px; border: 1px solid #cfdedf; border-radius: 6px; background: #fff; color: #17343d; font: inherit; }
 select.gx-changed { border-color: #1f7fd0 !important; background: #e3f1fd !important; color: #0c4a80 !important; }
 .gx-dice { flex: none; padding: 2px 5px; border: 1px solid #cfdedf; border-radius: 6px; background: #fff; color: #45656f; font-size: 12px; cursor: pointer; }
