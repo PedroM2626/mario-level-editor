@@ -357,7 +357,7 @@
   function snapshotLevels() {
     if (!levelSelect || !levelSelect.options.length) return;
     allStageGroups = [...levelSelect.children].map(el => el.tagName === 'OPTGROUP'
-      ? { label: el.label, options: [...el.options].map(o => ({ value: o.value, text: o.textContent })) }
+      ? { label: el.label, options: [...el.children].map(o => ({ value: o.value, text: o.textContent })) }
       : { label: null, options: [{ value: el.value, text: el.textContent }] });
     if (levelSearch && document.activeElement !== levelSearch) levelSearch.value = currentStageLabel();
   }
