@@ -14,3 +14,4 @@ cd /d "%HERE%.local"
 cl /nologo /O2 /GS- /W3 /c /I"%NEBULA%\native\include" "%HERE%native\editor_mod.c" /Foeditor_mod.obj && link /nologo /DLL /NOENTRY /NODEFAULTLIB editor_mod.obj /OUT:editor_mod.dll || exit /b 1
 rem The converter Play puts before the game's own: see overlay.js.
 cl /nologo /O2 /GS- /W3 /c "%HERE%native\importer.c" /Foimporter.obj && link /nologo /SUBSYSTEM:CONSOLE /ENTRY:entry /NODEFAULTLIB importer.obj kernel32.lib /OUT:importer.exe
+if exist "%HERE%native\live_mem.c" cl /nologo /O2 /W3 /Fe:live_mem.exe "%HERE%native\live_mem.c"

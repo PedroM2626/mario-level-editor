@@ -1,15 +1,10 @@
 /* The level editor's mod code: sets Mario's numbers, starts the game in the edited stage for Play,
-   and provides optional Live Sync over localhost UDP (ports 8766/8767) via Luma's net.local service.
-   The editor writes the settings into its copy of this library, in the space `settings` keeps for them:
-     stage NAME SCENARIO [Luigi]
-     number FIELD INDEX VALUE        (Mario's; VALUE with six decimals)
-     luigi FIELD INDEX VALUE
-     music STAGE OTHER               (STAGE plays the song of OTHER)
-     lives N
-     retry 1
+   and provides Live Sync via Luma's permission-free `fs` service (live_pose.txt / live_cmd.txt)
+   plus optional localhost UDP when `net.local` is granted.
    Built without a C runtime; see build-mod.bat. */
 #include <stdint.h>
 #include <luma.h>
+#include <luma_fs.h>
 #include <luma_net.h>
 
 int _fltused = 0;
@@ -18,9 +13,11 @@ typedef struct { float x, y, z; } Vec3f;
 
 static const LumaCore* core = 0;
 static const LumaMod* self_mod = 0;
+static const LumaFsService* fs_svc = 0;
 static const LumaNetLocalService* net = 0;
 static LumaHandle live_sock = 0;
 static uint16_t live_editor_port = 8766;
+static int fs_write_busy = 0, fs_read_busy = 0;
 
 static const LumaFunction *fn_change_stage, *fn_create_file, *fn_load_file, *fn_save_busy, *fn_stage_name, *fn_swing, *fn_constant, *fn_clip_holder, *fn_base_matrix, *fn_shadow_matrix, *fn_get_left, *fn_add_left, *fn_player_pos, *fn_player_rot, *fn_set_player_pos;
 
@@ -63,7 +60,7 @@ static int append_str(char* dst, int pos, int max, const char* s) {
     return pos;
 }
 static int append_fixed2(char* dst, int pos, int max, float v) {
-    if (v != v) v = 0.0f; /* NaN guard */
+    if (v != v) v = 0.0f;
     if (v < -9999999.0f) v = -9999999.0f;
     if (v > 9999999.0f) v = 9999999.0f;
     int64_t scaled = (int64_t)(v * 100.0f + (v >= 0.0f ? 0.5f : -0.5f));
@@ -123,6 +120,32 @@ static void apply_command(const char* p, const char* end) {
     }
 }
 
+static void run_commands(const char* buf, int64_t len) {
+    const char *p = buf, *end = buf + len;
+    while (p < end) {
+        const char* nl = p;
+        while (nl < end && *nl != '\n') nl++;
+        if (nl > p) apply_command(p, nl);
+        p = nl + 1;
+    }
+}
+
+static void on_fs_write(void* user, const LumaEvent* ev) { (void)user; (void)ev; fs_write_busy = 0; }
+static void on_fs_remove(void* user, const LumaEvent* ev) { (void)user; (void)ev; }
+static void on_fs_read(void* user, const LumaEvent* ev) {
+    (void)user;
+    fs_read_busy = 0;
+    if (!fs_svc || !ev || ev->kind != LUMA_FS_EVENT_READ || ev->status != LUMA_OK) return;
+    char buf[512];
+    int64_t got = fs_svc->take_read(self_mod, ev->handle, buf, sizeof(buf) - 1);
+    if (got > 0) {
+        buf[got] = 0;
+        run_commands(buf, got);
+        LumaHandle h = 0;
+        fs_svc->remove(self_mod, "live_cmd.txt", on_fs_remove, 0, &h);
+    }
+}
+
 static void on_live_udp(void* user, const LumaEvent* ev) {
     (void)user;
     if (!net || !live_sock || !ev || ev->kind != LUMA_NET_EVENT_DATAGRAM) return;
@@ -131,18 +154,13 @@ static void on_live_udp(void* user, const LumaEvent* ev) {
         int64_t got = net->take_datagram(self_mod, live_sock, buf, sizeof(buf) - 1, 0);
         if (got <= 0) break;
         buf[got] = 0;
-        const char *p = buf, *end = buf + got;
-        while (p < end) {
-            const char* nl = p;
-            while (nl < end && *nl != '\n') nl++;
-            if (nl > p) apply_command(p, nl);
-            p = nl + 1;
-        }
+        run_commands(buf, got);
     }
 }
 
 static void send_live_pose(const char* now) {
-    if (!net || !live_sock || !now || !now[0] || !fn_player_pos) return;
+    if (!now || !now[0] || !fn_player_pos) return;
+    if (!live_sock && (!fs_svc || fs_write_busy)) return;
     Vec3f* pos = 0;
     Vec3f* rot = 0;
     fn_player_pos->invoke(0, &pos);
@@ -165,7 +183,11 @@ static void send_live_pose(const char* now) {
     n = append_str(buf, n, sizeof(buf), " ");
     n = append_fixed2(buf, n, sizeof(buf), rot ? rot->z : 0.0f);
     n = append_str(buf, n, sizeof(buf), "\n");
-    net->send_to(self_mod, live_sock, "127.0.0.1", live_editor_port, buf, (uint64_t)n);
+    if (net && live_sock) net->send_to(self_mod, live_sock, "127.0.0.1", live_editor_port, buf, (uint64_t)n);
+    if (fs_svc && !fs_write_busy) {
+        LumaHandle h = 0;
+        if (fs_svc->write(self_mod, "live_pose.txt", buf, (uint64_t)n, on_fs_write, 0, &h) >= 0) fs_write_busy = 1;
+    }
 }
 
 static void read_settings(void) {
@@ -217,8 +239,12 @@ static int32_t on_frame(LumaCall* call, void* user) {
     frames++;
     const char* now = 0;
     fn_stage_name->invoke(0, &now);
-    if (live_sock && (frames & 1u) == 0 && now && now[0] && !same(now, "Boot") && !same(now, "FileSelect")) {
-        send_live_pose(now);
+    if (now && now[0] && !same(now, "Boot") && !same(now, "FileSelect")) {
+        if ((frames % 3u) == 0) send_live_pose(now);
+        if (fs_svc && !fs_read_busy && (frames % 6u) == 0) {
+            LumaHandle h = 0;
+            if (fs_svc->read(self_mod, "live_cmd.txt", on_fs_read, 0, &h) >= 0) fs_read_busy = 1;
+        }
     }
     if (phase == 4) return 0;
     int32_t slot = 1;
@@ -282,12 +308,9 @@ static int32_t on_object(LumaCall* call, void* user) {
     return 0;
 }
 
-/* What stages of Galaxy 2 ask of Galaxy 1's engine that its own stages never do. Each closed the game. */
-
-/* A flat shadow described by a table is given no matrix to stand on: it takes its object's. */
 static int32_t on_flat_shadow(LumaCall* call, void* user) {
     void *matrix = 0, *shadow = *(void**)call->result, *actor = *(void**)call->args[1];
-    void* of[1] = {actor}; /* the object itself, not where it is kept */
+    void* of[1] = {actor};
     void* args[2] = {shadow, &matrix};
     (void)user;
     if (!shadow || !actor) return 0;
@@ -295,7 +318,6 @@ static int32_t on_flat_shadow(LumaCall* call, void* user) {
     fn_shadow_matrix->invoke(args, 0);
     return 0;
 }
-/* A stage without clip areas has nothing that keeps them: no place is in one. */
 static int32_t on_clip_area(LumaCall* call, void* user) {
     uint8_t there = 0;
     (void)user;
@@ -304,7 +326,6 @@ static int32_t on_clip_area(LumaCall* call, void* user) {
     *(uint8_t*)call->result = 0;
     return 1;
 }
-/* An object that waits for its appear switch and was given none appears at once; each such object is watched alone. */
 static int32_t on_appear_switch(LumaCall* call, void* user) {
     (void)user;
     if (call->args[0]) return 0;
@@ -317,8 +338,6 @@ static int32_t on_find_watcher(LumaCall* call, void* user) {
     *(void**)call->result = 0;
     return 1;
 }
-
-/* A stage given another's song starts that one, and the places in it that would change the song leave it. */
 static int32_t on_music(LumaCall* call, void* user) {
     static const char* other = music_from;
     static int32_t any = 1;
@@ -343,6 +362,7 @@ static int32_t start(const LumaCore* given, const LumaMod* mod) {
     read_settings();
     if (!stage[0]) phase = 4;
     if (core && core->service) {
+        fs_svc = (const LumaFsService*)core->service(self_mod, LUMA_FS_NAME, LUMA_FS_MAJOR, LUMA_FS_MINOR);
         net = (const LumaNetLocalService*)core->service(self_mod, LUMA_NET_LOCAL_NAME, LUMA_NET_LOCAL_MAJOR, 1u);
         if (net && net->udp_open) {
             if (net->udp_open(self_mod, 8767, 0, on_live_udp, 0, &live_sock) != LUMA_OK) {

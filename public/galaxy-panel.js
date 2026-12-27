@@ -574,19 +574,20 @@
     dialog.addEventListener('close', () => { search.hidden = false; }, { once: true });
   });
 
-  // --- Live Sync (Unity-style real-time tracking & live physics/teleport for Mario Galaxy) ---
+  // --- Live Sync (Unity-style real-time tracking & live editing for all 4 games) ---
   let liveOn = false, liveSource = null, liveLastAt = 0, liveTimer = null;
   const liveBtn = $('gx-live'), liveDot = $('gx-live-dot'), liveFollowWrap = $('gx-live-follow-wrap'), liveFollow = $('gx-live-follow'), liveTp = $('gx-live-tp');
   async function sendLiveCmd(cmd) {
     try {
-      await fetch('/api/live/cmd', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-level-editor': '1' }, body: JSON.stringify({ cmd }) });
-    } catch (_) { /* ignore when disconnected */ }
+      const res = await fetch('/api/live/cmd', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-level-editor': '1' }, body: JSON.stringify({ game: window.sms.game, cmd }) });
+      return res.ok ? await res.json() : null;
+    } catch (_) { return null; }
   }
   function setLive(on) {
     liveOn = Boolean(on);
     liveBtn?.classList.toggle('gx-live-on', liveOn);
     if (liveFollowWrap) liveFollowWrap.hidden = !liveOn;
-    if (liveTp) liveTp.hidden = !liveOn;
+    if (liveTp) liveTp.hidden = !liveOn || window.sms.game === 'sm64';
     if (!liveOn) {
       liveSource?.close(); liveSource = null;
       if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
@@ -594,7 +595,7 @@
       editor()?.livePose(null, false);
       return;
     }
-    liveSource = new EventSource('/api/live/stream');
+    liveSource = new EventSource(`/api/live/stream?game=${encodeURIComponent(window.sms.game)}`);
     liveSource.onmessage = ev => {
       try {
         const pose = JSON.parse(ev.data);
@@ -603,15 +604,15 @@
         editor()?.livePose(pose, Boolean(liveFollow?.checked));
       } catch (_) {}
     };
-    liveTimer = setInterval(() => { if (Date.now() - liveLastAt > 2500) liveDot?.classList.remove('connected'); }, 1000);
-    editor()?.flash('Live Sync enabled: play a Galaxy stage to track Mario & edit physics in real time.');
+    liveTimer = setInterval(() => { if (Date.now() - liveLastAt > 3000) liveDot?.classList.remove('connected'); }, 1000);
+    editor()?.flash('Live Sync enabled: play the stage to track Mario in real time.');
   }
   liveBtn?.addEventListener('click', () => setLive(!liveOn));
-  liveTp?.addEventListener('click', () => {
+  liveTp?.addEventListener('click', async () => {
     const target = editor()?.selected?.transform?.position || editor()?.level?.start?.position;
     if (!target) { editor()?.flash('Select an object first to teleport Mario there.', true); return; }
-    sendLiveCmd(`tp ${target[0].toFixed(2)} ${target[1].toFixed(2)} ${target[2].toFixed(2)}`);
-    editor()?.flash(`Teleported Mario to (${target.map(Math.round).join(', ')}).`);
+    const out = await sendLiveCmd(`tp ${target[0].toFixed(2)} ${target[1].toFixed(2)} ${target[2].toFixed(2)}`);
+    editor()?.flash(out?.ok ? `Teleported Mario to (${target.map(Math.round).join(', ')}).` : (out?.note || 'Game not connected for teleport.'), !out?.ok);
   });
 
   // SM64: import a .glb or .obj model and place it as an object with solid ground.

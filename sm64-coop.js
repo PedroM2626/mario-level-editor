@@ -3,8 +3,26 @@
 // from an SM64 level editor project: warps straight to the edited course/area/star,
 // applies Mario's start, moved/removed/added objects, cap switches, player physics, starting lives, and Game Over retry.
 
+// Maps common global SM64 behaviors to sm64coopdx E_MODEL_* names so added enemies/items/platforms render in any course.
+const GLOBAL_MODEL = {
+  bhvGoomba: 'E_MODEL_GOOMBA', bhvGoombaTripletSpawner: 'E_MODEL_NONE',
+  bhvBobomb: 'E_MODEL_BLACK_BOBOMB', bhvBobombBuddy: 'E_MODEL_BOBOMB_BUDDY', bhvBobombBuddyOpensCannon: 'E_MODEL_BOBOMB_BUDDY',
+  bhvKoopa: 'E_MODEL_KOOPA_WITH_SHELL', bhvKoopaShell: 'E_MODEL_KOOPA_SHELL', bhvKoopaShellUnderwater: 'E_MODEL_KOOPA_SHELL',
+  bhvCheckerboardElevatorGroup: 'E_MODEL_CHECKERBOARD_PLATFORM', bhvCheckerboardPlatformSub: 'E_MODEL_CHECKERBOARD_PLATFORM',
+  bhvExclamationBox: 'E_MODEL_EXCLAMATION_BOX', bhvBreakableBox: 'E_MODEL_BREAKABLE_BOX', bhvBreakableBoxSmall: 'E_MODEL_BREAKABLE_BOX_SMALL',
+  bhvPushableMetalBox: 'E_MODEL_METAL_BOX', bhvWoodenPost: 'E_MODEL_WOODEN_POST', bhvMessagePanel: 'E_MODEL_WOODEN_SIGNPOST',
+  bhvYellowCoin: 'E_MODEL_YELLOW_COIN', bhvMovingYellowCoin: 'E_MODEL_YELLOW_COIN', bhvRedCoin: 'E_MODEL_RED_COIN', bhvBlueCoinJumping: 'E_MODEL_BLUE_COIN', bhvHiddenBlueCoin: 'E_MODEL_BLUE_COIN',
+  bhvStar: 'E_MODEL_STAR', bhv1Up: 'E_MODEL_1UP', bhv1upWalking: 'E_MODEL_1UP', bhv1upRunningAway: 'E_MODEL_1UP', bhvRecoveryHeart: 'E_MODEL_HEART',
+  bhvAmp: 'E_MODEL_AMP', bhvCirclingAmp: 'E_MODEL_AMP', bhvHomingAmp: 'E_MODEL_AMP', bhvFlyGuy: 'E_MODEL_FLYGUY', bhvChuckya: 'E_MODEL_CHUCKYA',
+  bhvThwomp: 'E_MODEL_THWOMP', bhvThwomp2: 'E_MODEL_THWOMP', bhvWhompKingBoss: 'E_MODEL_WHOMP', bhvSmallWhomp: 'E_MODEL_WHOMP',
+  bhvBoo: 'E_MODEL_BOO', bhvGhostHuntBoo: 'E_MODEL_BOO', bhvSmallBully: 'E_MODEL_BULLY', bhvBigBully: 'E_MODEL_BULLY_BOSS',
+  bhvBowserBomb: 'E_MODEL_BOWSER_BOMB', bhvCannon: 'E_MODEL_CANNON_BASE', bhvPurpleSwitchHiddenBoxes: 'E_MODEL_PURPLE_SWITCH',
+  bhvFloorSwitchHiddenObjects: 'E_MODEL_PURPLE_SWITCH', bhvFloorSwitchGrills: 'E_MODEL_PURPLE_SWITCH',
+  bhvDonutPlatformSpawner: 'E_MODEL_NONE', bhvSeesawPlatform: 'E_MODEL_CHECKERBOARD_PLATFORM',
+};
+
 function luaMod(sm64, project, { star = 1 } = {}) {
-  const name = sm64.known(project.base), { number, index: area } = sm64.scene(name);
+  const name = sm64.known(project.base), { number, index: area, level: targetLevel } = sm64.scene(name);
   const act = Number.isInteger(star) && star >= 1 && star <= 6 ? star : 1;
   const startEdit = project.edits?.[`${name}|start|0`]?.transform;
   const items = new Map(sm64.placed(name).map(o => [o.id, o]));
@@ -29,7 +47,14 @@ function luaMod(sm64, project, { star = 1 } = {}) {
       const { param, acts } = sm64.settled(source, add.values);
       const [x, y, z] = add.transform.position.map(Math.round);
       const [rx, ry, rz] = add.transform.rotation.map(v => Math.round(v * 65536 / 360));
-      adds.push([`id_${bhvName}`, source.model >>> 0, x, y, z, rx, ry, rz, param >>> 0, acts === 0x1f ? 0x3f : acts]);
+      let fits = true;
+      try { if (targetLevel && sm64.fits && sm64.needs) fits = sm64.fits(sm64.needs(sm64.scene(source.scene).level, source.model, source.behaviour), targetLevel); } catch (_) {}
+      const globalModel = GLOBAL_MODEL[bhvName];
+      // If a foreign-course platform's bank isn't loaded in this course, spawn a solid Checkerboard Platform so it still works in-game.
+      const isPlatform = /Platform|Lift|Elevator|Seesaw|Tilt|Block|Bridge/i.test(bhvName);
+      const useBhv = (!fits && !globalModel && isPlatform) ? 'id_bhvCheckerboardElevatorGroup' : `id_${bhvName}`;
+      const modelExpr = globalModel || (fits ? String(source.model >>> 0) : (isPlatform ? 'E_MODEL_CHECKERBOARD_PLATFORM' : String(source.model >>> 0)));
+      adds.push([useBhv, modelExpr, x, y, z, rx, ry, rz, param >>> 0, acts === 0x1f ? 0x3f : acts]);
     } catch (_) { /* skip unknown or custom objects */ }
   }
   const phys = project.physics || {};
@@ -56,7 +81,7 @@ function luaMod(sm64, project, { star = 1 } = {}) {
     startEdit ? `local CUSTOM_START = { ${Math.round(startEdit.position[0])}, ${Math.round(startEdit.position[1])}, ${Math.round(startEdit.position[2])}, ${Math.round(startEdit.rotation[1] * 65536 / 360)} }` : 'local CUSTOM_START = nil',
     `local REMOVES = { ${removes.map(r => `{${r.join(',')}}`).join(', ')} }`,
     `local MOVES = { ${moves.map(m => `{${m.join(',')}}`).join(', ')} }`,
-    `local ADDS = { ${adds.map(a => `{"${a[0]}",${a.slice(1).join(',')}}`).join(', ')} }`,
+    `local ADDS = { ${adds.map(a => `{"${a[0]}",${a[1]},${a.slice(2).join(',')}}`).join(', ')} }`,
     '',
     'local warped = false',
     'local lives_set = false',
@@ -64,6 +89,7 @@ function luaMod(sm64, project, { star = 1 } = {}) {
     'local applied = {}',
     'local spawned = false',
     'local sync_frames = 0',
+    'local live_tick = 0',
     '',
     'local function near(o, x, y, z)',
     '    local hp = math.abs(o.oHomeX - x) < 24 and math.abs(o.oHomeY - y) < 24 and math.abs(o.oHomeZ - z) < 24',
@@ -149,6 +175,11 @@ function luaMod(sm64, project, { star = 1 } = {}) {
     '        return',
     '    end',
     '    if sync_frames > 0 then sync_frames = sync_frames - 1; apply_objects() end',
+    '    live_tick = live_tick + 1',
+    '    if (live_tick % 6) == 0 then',
+    '        local yaw = (m.faceAngle.y * 360.0) / 65536.0',
+    '        mod_storage_save("live_pose", string.format("%d %d %.1f %.1f %.1f %.1f", gNetworkPlayers[0].currLevelNum, gNetworkPlayers[0].currAreaIndex, m.pos.x, m.pos.y, m.pos.z, yaw))',
+    '    end',
     '    if not lives_set then m.numLives = START_LIVES; lives_set = true end',
     '    if RETRY_ON_GAMEOVER and m.numLives <= 0 then',
     '        m.numLives = START_LIVES',

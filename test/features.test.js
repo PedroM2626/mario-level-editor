@@ -284,7 +284,8 @@ test('sm64-coop: generates valid Lua mod for sm64coopdx with warp, physics, live
   assert.match(lua, /RETRY_ON_GAMEOVER = true/);
   assert.match(lua, /UNLOCK_CAPS = true/);
   assert.match(lua, /SAVE_FLAG_HAVE_WING_CAP/);
-  assert.match(lua, /"id_bhvGoomba",192,500,100,-200/);
+  assert.match(lua, /"id_bhvGoomba",E_MODEL_GOOMBA,500,100,-200/);
+  assert.match(lua, /mod_storage_save\("live_pose"/);
   assert.match(lua, /spawn_non_sync_object/);
   assert.match(lua, /JUMP_SCALE = 1\.5000/);
   assert.match(lua, /GRAV_SCALE = 0\.5000/);
@@ -355,4 +356,9 @@ test('server: Live Sync bridges UDP pose packets to SSE stream and forwards comm
     req.end(body);
   });
   assert.strictEqual(await gotCmd, 'tp 10 20 30');
+});
+
+test('live: gdbPacket computes valid RSP checksum', () => {
+  const { gdbPacket } = require('../live');
+  assert.strictEqual(gdbPacket('m209a47c,4'), '$m209a47c,4#97');
 });

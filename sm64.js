@@ -549,7 +549,26 @@ class Sm64 {
     for (const add of project.added || []) {
       if (String(add.source.id).startsWith('own|')) { pieces.push(add); continue; }
       const source = this.item(add.source.id), from = this.scene(source.scene).level, what = add.label || this.title(source), { param, acts } = this.settled(source, add.values);
-      if (!this.fits(this.needs(from, source.model, source.behaviour), level)) throw new Error(`${what} cannot be in ${LEVELS[number][1]}: its model is not loaded there. The Object library says where it can be.`);
+      if (!this.fits(this.needs(from, source.model, source.behaviour), level)) {
+        // Fallback: bake the foreign course's model directly into segment 0x0E as solid static geometry (via sm64-own).
+        const ref = this.modelRef(source.scene, source), baked = ref ? this.model(ref) : null;
+        if (!baked?.meshes?.length) throw new Error(`${what} cannot be in ${LEVELS[number][1]}: its model is not loaded there. The Object library says where it can be.`);
+        const pictures = (baked.textures || []).map(t => ({ width: t.width, height: t.height, rgba: t.rgba }));
+        const triangles = [];
+        for (const m of baked.meshes) {
+          const tex = m.tev?.stages?.[0]?.texMap ?? -1, idx = m.index, p = m.position, uv = m.uv, col = m.color;
+          for (let i = 0; i + 2 < idx.length; i += 3) {
+            const corners = [idx[i], idx[i + 1], idx[i + 2]].map(k => ({
+              p: [p[k * 3], p[k * 3 + 1], p[k * 3 + 2]],
+              uv: uv ? [uv[k * 2], uv[k * 2 + 1]] : [0, 0],
+              c: col ? [col[k * 4], col[k * 4 + 1], col[k * 4 + 2]] : [1, 1, 1],
+            }));
+            triangles.push({ picture: tex, cutout: Boolean(m.tev?.alphaTest?.on), corners });
+          }
+        }
+        pieces.push({ ...add, _baked: { triangles, pictures, label: what } });
+        continue;
+      }
       let model = source.model;
       const entry = from.models.get(model), here = level.models.get(model);
       if (entry && here?.address !== entry.address) {
@@ -576,7 +595,7 @@ class Sm64 {
       const behaves = put(piece.behaviour()), ground = [];
       let faces = terrain.codes.length;
       for (const add of pieces) {
-        const { triangles, pictures, label } = this.own.triangles(add.source.id.slice(4)), { solid, size, ground: kind } = own.told(add.values), some = own.standing(triangles, add.transform.rotation, size);
+        const { triangles, pictures, label } = add._baked || this.own.triangles(add.source.id.slice(4)), { solid, size, ground: kind } = add._baked ? { solid: true, size: 1, ground: 0 } : own.told(add.values), some = own.standing(triangles, add.transform.rotation, size);
         if (some.some(t => t.corners.some(c => c.p.some(v => Math.abs(v) > 32000)))) throw new Error(`${add.label || label} is too big for Super Mario 64.`);
         if (!free.length) throw new Error('This course has no room for another model.');
         const id = free.shift(), line = Buffer.alloc(8), object = Buffer.alloc(24);
