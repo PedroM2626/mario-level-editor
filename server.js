@@ -93,7 +93,7 @@ function createApp(config) {
     budget: (g, p, episode) => g !== 'sunshine' ? {} : lib(g).budget(p, episode),
     textures: (g, base, list) => g !== 'sunshine' ? [] : lib(g).textures(base, list), models: (g, base, list) => g !== 'sunshine' ? [] : lib(g).models(base, list),
     retexturable: (g, ref) => g !== 'sunshine' ? [] : lib(g).retexturable(ref), stagePlan: (g, p) => g !== 'sunshine' ? { room: null, stages: [] } : lib(g).stagePlan(p),
-    movement: (g, id) => lib(g).movement?.(id) || { fields: [], notes: [] },
+    movement: (g, id, scene) => lib(g).movement?.(id, scene) || { fields: [], notes: [] },
     offers: (g, input) => challenge.offers(check(g, input), lib(g)),
     challenge: (g, input) => challenge.apply(check(g, input), lib(g)),
     code: (g, input) => challenge.toCode(g, input.base, input.challenge),

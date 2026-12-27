@@ -224,7 +224,25 @@
     check.addEventListener('change', () => { show[key] = check.checked; editor().refresh(); });
     return make('label', { className: 'world-check' }, check, make('span', { textContent: label }));
   }));
-  function inspect() { queueMicrotask(() => { renderStageOpts(); if (plain) { renderStars(); renderProperties(); } }); }
+  function inspect() { queueMicrotask(() => { renderStageOpts(); if (plain) { renderStars(); renderProperties(); } else renderSunshineMovement(); }); }
+
+  async function renderSunshineMovement() {
+    const box = $('gx-properties'), object = editor()?.selected;
+    if (!box) return;
+    if (!object || object.flyIn || object.piece || editor().selection.length > 1) { box.replaceChildren(); shownFor = null; return; }
+    const token = shownFor = {};
+    let moving = { fields: [], notes: [] };
+    try { moving = await window.sms.ask('movement', object.id, editor().project.base); } catch (_) { return; }
+    if (shownFor !== token || !moving.fields.length) { if (shownFor === token) box.replaceChildren(); return; }
+    const edits = editor().project.physics || {};
+    const rows = moving.fields.map(f => {
+      const now = edits[f.name]?.[0] ?? f.value;
+      const field = input(now, { type: 'int', min: f.min, max: f.max }, now !== f.value, next => { store('physics', f.name, 0, next, f.value); field.classList.toggle('gx-changed', next !== f.value); });
+      field.title = `was ${f.value}`;
+      return make('label', { className: 'gx-row', title: f.name }, make('span', { textContent: f.label }), field);
+    });
+    box.replaceChildren(make('h3', { textContent: 'Movement' }), ...rows, ...moving.notes.map(text => make('p', { className: 'helper', textContent: text })));
+  }
 
   // --- Tables and physics ---
   const dialog = $('gx-dialog'), list = $('gx-dialog-list'), main = $('gx-dialog-main'), search = $('gx-dialog-search');

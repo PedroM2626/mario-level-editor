@@ -43,6 +43,21 @@ class Sunshine {
     return this.physics(project.base, project).filter(f => f.kind && f.values[0]).map(f => ({ at: { physics: f.name, index: 0 }, column: f.name, kind: f.kind, value: project.physics?.[f.name]?.[0] ?? f.values[0], whole: f.whole, min: f.min, max: f.max, inverse: f.kind === 'shot',
       name: f.group, what: f.label.toLowerCase(), like: f.rail !== undefined ? f.group : f.kind === 'enemy' || f.kind === 'shot' ? `${f.group}|${f.kind}` : `player|${f.kind}` }));
   }
+  // Rail speed & wait fields for a selected Sunshine object (matched by rail name inside its scene.bin node).
+  movement(id, scene) {
+    if (!scene || !this.library.scenes().includes(scene) || !/^\d+(?:\/\d+)*$/.test(String(id || ''))) return { fields: [], notes: [] };
+    const rails = this.physics(scene).filter(f => f.name.startsWith('rail|'));
+    if (!rails.length) return { fields: [], notes: [] };
+    this.trees_ ||= new Map();
+    if (!this.trees_.has(scene)) this.trees_.set(scene, this.scene.parse(this.library.files(scene).get('map/scene.bin')));
+    let node = this.trees_.get(scene);
+    for (const part of String(id).split('/')) { node = node?.children?.[Number(part)]; if (!node) return { fields: [], notes: [] }; }
+    if (!node.data) return { fields: [], notes: [] };
+    const text = node.data.toString('latin1'), matched = [...new Set(rails.map(f => f.name.split('|')[1]))].filter(rn => text.includes(rn));
+    if (!matched.length) return { fields: [], notes: [] };
+    const fields = rails.filter(f => matched.includes(f.name.split('|')[1])).map(f => ({ name: f.name, label: `${matched.length > 1 ? `${f.name.split('|')[1]} · ` : ''}${f.label}`, value: f.values[0], min: f.min, max: f.max, whole: true }));
+    return { fields, notes: [`Rail: ${matched.join(', ')} (from map/scene.ral).`] };
+  }
   // --- Tables: what the stage's characters and signs say, in each of the disc's languages ---
   tableList(scene) {
     const group = this.levels().scenes[scene]?.label || scene;

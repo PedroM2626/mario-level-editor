@@ -58,7 +58,7 @@ const GALAXY_TOOLS = `<button id="gx-settings" class="subtle" title="Stage skybo
   <button id="gx-physics" class="subtle" title="The player's own numbers (jumps, speeds, gravity), and how fast the game's things go">Physics and speeds</button>
   <div id="gx-show-menu" class="world-menu" popover></div>
 </div>`;
-const PROPERTIES = '<div id="gx-properties" class="gx-only"></div>';
+const PROPERTIES = '<div id="gx-properties"></div>';
 const DIALOG = `<dialog id="gx-dialog"><div class="gx-dialog-head"><h2 id="gx-dialog-title"></h2><input id="gx-dialog-search" class="world-search" type="search" spellcheck="false"><button id="gx-dialog-close" class="subtle">Close</button></div>
 <div class="gx-dialog-body"><div id="gx-dialog-list"></div><div id="gx-dialog-main"></div></div></dialog>`;
 
