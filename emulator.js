@@ -27,17 +27,25 @@ async function playN64({ program, root, rom, volume = 100, resolution = '960x720
 }
 
 // melonDS or DeSmuME: the level's cartridge has a name of its own, so no game of yours is touched.
-async function playDs({ program, root, rom, volume = 100, overclock = 300 }) {
+async function playDs({ program, root, rom, volume = 100, overclock = 300, renderer = 0, scale = 3, betterPolygons = false, screenFilter = false }) {
   const file = path.join(root, 'level-editor.nds'), melon = /melon/i.test(path.basename(String(program || '')));
   fs.mkdirSync(root, { recursive: true });
   try { fs.writeFileSync(file, rom); } catch (error) { throw new Error(error.code === 'EBUSY' || error.code === 'EPERM' ? `Close the ${melon ? 'melonDS' : 'DeSmuME'} that is playing a level first.` : error.message); }
   if (melon) {
+    const r = [0, 1, 2].includes(Number(renderer)) ? Number(renderer) : 0;
+    const sc = Math.max(1, Math.min(8, Math.round(Number(scale) || 3)));
     const toml = path.join(path.dirname(program), 'melonDS.toml');
     if (fs.existsSync(toml)) {
       let text = fs.readFileSync(toml, 'utf8');
       text = text.replace(/(\[JIT\][\s\S]*?\bEnable\s*=\s*)false/, '$1true');
-      text = text.replace(/(\[3D\][\s\S]*?\bRenderer\s*=\s*)\d+/, '$10');
+      text = text.replace(/(\[Screen\][\s\S]*?\bUseGL\s*=\s*)(true|false)/, `$1${r > 0 ? 'true' : 'false'}`);
+      text = text.replace(/(\[Screen\][\s\S]*?\bVSync\s*=\s*)(true|false)/, '$1false');
+      text = text.replace(/(\[3D\][\s\S]*?\bRenderer\s*=\s*)\d+/, `$1${r}`);
+      text = text.replace(/(\[3D\.GL\][\s\S]*?\bScaleFactor\s*=\s*)\d+/, `$1${sc}`);
+      text = text.replace(/(\[3D\.GL\][\s\S]*?\bHiresCoordinates\s*=\s*)(true|false)/, '$1false');
+      text = text.replace(/(\[3D\.GL\][\s\S]*?\bBetterPolygons\s*=\s*)(true|false)/, `$1${betterPolygons ? 'true' : 'false'}`);
       text = text.replace(/(\[3D\.Soft\][\s\S]*?\bThreaded\s*=\s*)false/, '$1true');
+      text = text.replace(/(\bScreenFilter\s*=\s*)(true|false)/g, `$1${screenFilter ? 'true' : 'false'}`);
       if (Number.isFinite(Number(overclock))) {
         const oc = Math.max(100, Math.min(1000, Math.round(Number(overclock) / 10) * 10));
         text = text.replace(/(\[Emu\][\s\S]*?\bCPUOverclock\s*=\s*)\d+/, `$1${oc}`);
@@ -53,7 +61,8 @@ async function playDs({ program, root, rom, volume = 100, overclock = 300 }) {
       fs.writeFileSync(toml, text);
     }
     const pid = await start(program, [file], { name: 'melonDS.exe', setting: 'melonds' });
-    return { pid, message: 'melonDS is opening your level (JIT + Software Threaded + ARM9 overclock enabled). Set controls in Config → Input and hotkeys.' };
+    const modeName = r === 2 ? `OpenGL Compute ${sc}x` : r === 1 ? `OpenGL ${sc}x` : 'Software Threaded';
+    return { pid, message: `melonDS is opening your level (JIT + ${modeName} + ARM9 overclock enabled). Set controls in Config → Input and hotkeys.` };
   }
   const ini = path.join(path.dirname(program), 'desmume.ini');
   if (fs.existsSync(ini) && Number.isFinite(Number(volume))) {

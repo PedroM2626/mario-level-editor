@@ -570,7 +570,25 @@
           numRow('Default starting lives', state.lives.sm64, 1, 99, v => save(s => { s.lives.sm64 = v; })),
           make('p', { className: 'helper', textContent: 'sm64coopdx runs natively at 60+ FPS via Lua mod (warp, start, moved/removed/added objects, cap switches, jump/gravity/run physics, lives & retry). Switch to Mupen64Plus for ROM-level edits, custom .glb/.obj models, or skybox/music/text patches.' })));
       } else if (activeTab === 'sm64ds') {
+        const rend = make('select', {},
+          new Option('Software Threaded (1x, guaranteed 60 FPS)', '0'),
+          new Option('OpenGL Compute (HD upscaling, recommended for HD)', '2'),
+          new Option('OpenGL Classic (HD upscaling)', '1'));
+        rend.value = String(state.sm64ds.renderer ?? 0);
+        rend.addEventListener('change', () => save(s => { s.sm64ds.renderer = Number(rend.value); }));
+        const sc = make('select', {}, ...[1, 2, 3, 4, 6, 8].map(n => new Option(`${n}x (${256 * n}×${192 * n})`, String(n))));
+        sc.value = String(state.sm64ds.scale ?? 3);
+        sc.disabled = Number(state.sm64ds.renderer ?? 0) === 0;
+        sc.addEventListener('change', () => save(s => { s.sm64ds.scale = Number(sc.value); }));
+        const bp = make('input', { type: 'checkbox', checked: Boolean(state.sm64ds.betterPolygons), disabled: Number(state.sm64ds.renderer ?? 0) === 0 });
+        bp.addEventListener('change', () => save(s => { s.sm64ds.betterPolygons = bp.checked; }));
+        const sf = make('input', { type: 'checkbox', checked: Boolean(state.sm64ds.screenFilter) });
+        sf.addEventListener('change', () => save(s => { s.sm64ds.screenFilter = sf.checked; }));
         main.replaceChildren(make('section', {}, make('h3', { textContent: 'Super Mario 64 DS (melonDS / DeSmuME)' }),
+          make('label', { className: 'gx-row', title: 'Software is 1x with guaranteed 60 FPS; OpenGL Compute gives HD 3D upscaling with HiresCoordinates off for smoother 60 FPS' }, make('span', { textContent: '3D Renderer' }), rend),
+          make('label', { className: 'gx-row', title: 'Internal 3D resolution multiplier (OpenGL / OpenGL Compute only)' }, make('span', { textContent: 'Resolution scale' }), sc),
+          make('label', { className: 'world-check', title: 'Improves polygon splitting in OpenGL modes' }, bp, make('span', { textContent: 'Better polygons (OpenGL)' })),
+          make('label', { className: 'world-check', title: 'Bilinear smoothing on the DS screen (works in Software and OpenGL)' }, sf, make('span', { textContent: 'Screen filter (bilinear smoothing)' })),
           numRow('ARM9 CPU Overclock (%)', state.sm64ds.overclock ?? 300, 100, 1000, v => save(s => { s.sm64ds.overclock = Math.round(v / 10) * 10; }), 'melonDS-mp CPUOverclock (100% = 67 MHz stock, 200% = 133 MHz DSi, 300% = 200 MHz for smooth 60 FPS)'),
           numRow('Audio volume (%)', state.sm64ds.volume, 0, 100, v => save(s => { s.sm64ds.volume = v; }), 'Written to melonDS.toml / desmume.ini Volume'),
           numRow('Default starting lives', state.lives.sm64ds, 1, 99, v => save(s => { s.lives.sm64ds = v; })),
