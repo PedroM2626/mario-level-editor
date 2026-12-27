@@ -498,13 +498,15 @@ class Sm64ds {
       bytes.set(from, (now & ~(255 << shift) | value << shift) >>> 0);
     }
     const livesPatch = Number.isInteger(project.lives) && project.lives >= 1 && project.lives <= 99 && this.word(this.main, 0x20290c4) === 0xe3a00004 ? [[0x20290c4, (0xe3a00000 | project.lives) >>> 0]] : [];
-    return this.cart.write({ overlays, files: new Map(said.size ? [[WORDS, this.said(said)]] : []), program: [...bytes, ...livesPatch, ...changed.program, ...play || project.retry ? this.opening(stage.number, play || { star: 1, character: 'Mario' }) : []] });
+    const boot = play || project.retry || project.unlockCaps ? this.opening(stage.number, { ...(play || { star: 1, character: 'Mario' }), unlockCaps: Boolean(project.unlockCaps) }) : [];
+    return this.cart.write({ overlays, files: new Map(said.size ? [[WORDS, this.said(said)]] : []), program: [...bytes, ...livesPatch, ...changed.program, ...boot] });
   }
   // The start of the game goes straight to a stage, in the place of a hidden combination of buttons that erases what was saved.
-  opening(number, { star, character }) {
+  opening(number, { star, character, unlockCaps = false }) {
     const who = Math.max(0, CHARACTERS.indexOf(character)), value = (register, v) => (0xe3a00000 | register << 12 | v) >>> 0, act = Number.isInteger(star) && star >= 1 && star <= 7 ? star : 1;
     // the saved game says it is one, that the opening was seen, that all are free to play, and who plays
-    const saved = [0x30303038, 0x287, AT.save];
+    // bit 17 (0x20000) of [AT.save + 8] is the Red Switch (? blocks) flag set by HATENA_SWITCH in overlay 85
+    const saved = [0x30303038, unlockCaps ? 0x20287 : 0x287, AT.save];
     const lines = [{ load: 0, from: 2 }, { load: 1, from: 0 }, 0xe5801000, { load: 1, from: 1 }, 0xe5801008, value(1, who), 0xe5c01041, value(0, number), value(1, 0), AT.startFile, value(0, number), value(1, 0), value(2, act), value(3, 0), AT.startStage, 'leave'];
     const pool = AT.spare + lines.length * 4;
     const out = lines.map((op, i) => { const at = AT.spare + i * 4; return [at, op.load !== undefined ? (0xe59f0000 | op.load << 12 | pool + op.from * 4 - at - 8) >>> 0 : op === 'leave' ? branch(at, AT.leave) : op === AT.startFile || op === AT.startStage ? branch(at, op, true) : op]; });

@@ -34,6 +34,19 @@ window.smsEditor = {
   get selection() { return selectedIds(); }, objects: () => objects(),
   choose(ids) { const all = ids.filter(id => objectById(id)); selected = all[0] || null; group = all.slice(1); syncHelp(); syncScene(); renderOutline(); renderInspector(); },
   place(id, transform) { setTransform(id, transform); },
+  livePose(pose, follow) {
+    if (!view || !level) return;
+    const base = objects().filter(shownInEditor).map(withModMarker);
+    if (pose) {
+      base.push({ id: '__live_mario__', type: 'Mario', variant: 'Live in game', name: '', label: 'Mario (Live)', category: 'markers', key: 'live',
+        transform: { position: pose.position, rotation: pose.rotation || [0, 0, 0], scale: [1, 1, 1] }, model: level.mario, fixed: true });
+      if (follow && !view.gesturing()) {
+        const cam = view.getCamera(), [x, y, z] = pose.position, dist = 1200, yaw = cam.yaw;
+        view.setCamera({ position: [x + Math.sin(yaw) * dist, y + 550, z + Math.cos(yaw) * dist], yaw, pitch: -0.38 });
+      }
+    }
+    view.syncObjects(base, selected, group);
+  },
   change, flash, refresh() { syncScene(); renderOutline(); },
 };
 `;
@@ -48,6 +61,9 @@ function editorScript(source) {
 }
 
 const GALAXY_TOOLS = `<button id="gx-settings" class="subtle" title="Stage skybox, starting lives, Game Over retry, FPS and volume settings">Stage &amp; Settings</button>
+<button id="gx-live" class="subtle gx-galaxy" title="Toggle Unity-style real-time sync with the running Galaxy game (live Mario tracking, teleport, live physics)"><span id="gx-live-dot" class="gx-live-dot"></span>Live</button>
+<label id="gx-live-follow-wrap" class="world-check gx-galaxy" hidden title="Follow Mario with the 3D editor camera while playing"><input id="gx-live-follow" type="checkbox"><span>Follow</span></label>
+<button id="gx-live-tp" class="subtle gx-galaxy" hidden title="Teleport Mario in the running game to the selected object">TP Mario</button>
 <button id="gx-challenge" class="subtle" title="Modes for the whole stage, and a randomizer with a seed">Modes and randomizer</button>
 <button id="gx-own-model" class="subtle gx-sm64" title="Import a .glb or .obj model with solid ground into this course">Add .glb/.obj</button>
 <label class="world-level-picker gx-who"><span>Play as</span><select id="gx-character" aria-label="Who plays"><option>Mario</option><option>Luigi</option><option>Wario</option><option>Yoshi</option></select></label>

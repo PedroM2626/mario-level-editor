@@ -1,6 +1,6 @@
 'use strict';
 // Serves the editor to this computer only. See README.md for the folders it reads.
-const http = require('http'), fs = require('fs'), path = require('path');
+const http = require('http'), dgram = require('dgram'), fs = require('fs'), path = require('path');
 const { encode } = require('./public/wire.js');
 const { page, editorScript } = require('./page');
 const { Galaxy, modId } = require('./galaxy');
@@ -174,6 +174,39 @@ function createApp(config) {
     return null;
   }
 
+  // Live Sync bridge (localhost UDP <-> browser SSE) for real-time Unity-style tracking & editing (Galaxy mod.dll).
+  const liveClients = new Set();
+  let liveState = null, liveUdp = null;
+  const livePort = (config.port || 8765) + 1;
+  if (config.live !== false) {
+    try {
+      const sock = dgram.createSocket('udp4');
+      sock.on('error', () => { try { sock.close(); } catch (_) {} liveUdp = null; });
+      sock.on('message', (msg, rinfo) => {
+        const line = msg.toString('utf8').trim(), parts = line.split(/\s+/);
+        if (parts[0] === 'P' && parts.length >= 8) {
+          const vals = parts.slice(2, 8).map(Number);
+          if (vals.every(Number.isFinite)) {
+            liveState = { game: 'galaxy', stage: parts[1], position: vals.slice(0, 3), rotation: vals.slice(3, 6), port: rinfo.port, at: Date.now() };
+            const payload = `data: ${JSON.stringify(liveState)}\n\n`;
+            for (const res of liveClients) { try { res.write(payload); } catch (_) { liveClients.delete(res); } }
+          }
+        }
+      });
+      sock.bind(livePort, '127.0.0.1');
+      sock.unref();
+      liveUdp = sock;
+    } catch (_) { liveUdp = null; }
+  }
+  const sendLive = cmd => {
+    if (!liveUdp) throw new Error('Live Sync UDP bridge is not active.');
+    const text = String(cmd || '').replace(/[\r\n]+/g, '\n').trim();
+    if (!text) return { ok: false };
+    const port = liveState?.port || livePort + 1;
+    liveUdp.send(Buffer.from(`${text}\n`, 'utf8'), port, '127.0.0.1');
+    return { ok: true, port };
+  };
+
   return http.createServer(async (request, response) => {
     const send = (status, type, body) => { response.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'" }); response.end(body); };
@@ -181,6 +214,21 @@ function createApp(config) {
       // only pages of this server: another site cannot name this host or send this header
       if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(request.headers.host || '')) return send(403, 'text/plain', 'Only on this computer.');
       const url = decodeURIComponent(new URL(request.url, 'http://localhost').pathname);
+      if (request.method === 'GET' && url === '/api/live/stream') {
+        response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'Connection': 'keep-alive', 'X-Content-Type-Options': 'nosniff' });
+        response.write(': ok\n\n');
+        if (liveState && Date.now() - liveState.at < 5000) response.write(`data: ${JSON.stringify(liveState)}\n\n`);
+        liveClients.add(response);
+        request.on('close', () => liveClients.delete(response));
+        return;
+      }
+      if (request.method === 'POST' && url === '/api/live/cmd') {
+        if (request.headers['x-level-editor'] !== '1') return send(403, 'text/plain', 'Only from the editor.');
+        const chunks = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        return send(200, 'application/json', JSON.stringify(sendLive(body.cmd)));
+      }
       if (request.method === 'POST' && url.startsWith('/api/')) {
         if (request.headers['x-level-editor'] !== '1') return send(403, 'text/plain', 'Only from the editor.');
         const [game, name] = url.slice(5).split('/'), chunks = [];

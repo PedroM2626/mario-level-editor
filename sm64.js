@@ -651,6 +651,12 @@ class Sm64 {
     this.rom.copy(rom); Buffer.concat(tail).copy(rom, this.rom.length);
     rom.writeUInt32BE(from, level.jump + 4); rom.writeUInt32BE(to, level.jump + 8);
     for (const [at, value] of [...common, ...program.patches(this.rom, project.physics)]) rom.writeUInt32BE(value, at);
+    if (project.unlockCaps && rom.readUInt32BE(0x351b0) === 0x03e00008 && rom.readUInt32BE(0x351b4) === 0x8c427698 && rom.readUInt32BE(0x351b8) === 0x03e00008) {
+      // save_file_get_flags: OR returned flags with 0x000E (Wing + Metal + Vanish Cap switches unlocked).
+      rom.writeUInt32BE(0x8c427698, 0x351b0);
+      rom.writeUInt32BE(0x03e00008, 0x351b4);
+      rom.writeUInt32BE(0x3442000e, 0x351b8);
+    }
     if (Number.isInteger(project.lives) && project.lives >= 1 && project.lives <= 99 && rom.readUInt32BE(0x10018) === 0x240a0004) rom.writeUInt32BE(0x240a0000 | project.lives, 0x10018);
     if (play || project.retry) {
       const star = Number.isInteger(play?.star) && play.star >= 1 && play.star <= 6 ? play.star : 1;

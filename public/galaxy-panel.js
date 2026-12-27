@@ -258,6 +258,9 @@
     else if (value === original) delete rows[index]; else rows[index] = value;
     if (Object.keys(rows).length) all[key] = rows; else delete all[key];
     editor().change('Table', () => { editor().project[field] = all; });
+    if (galaxy && liveOn && (field === 'physics' || field === 'physics2')) {
+      sendLiveCmd(`${field === 'physics2' ? 'luigi' : 'number'} ${key} ${index} ${Number(value).toFixed(6)}`);
+    }
   };
 
   async function showTable(entry) {
@@ -467,6 +470,11 @@
     const retryCheck = make('input', { type: 'checkbox', checked: Boolean(project.retry) });
     retryCheck.addEventListener('change', () => editor().change('Retry on Game Over', () => { if (retryCheck.checked) editor().project.retry = true; else delete editor().project.retry; }));
     rows.push(make('label', { className: 'world-check', title: 'When you run out of lives, return straight to this stage with fresh lives' }, retryCheck, make('span', { textContent: 'Return to stage on Game Over' })));
+    if (window.sms.game === 'sm64' || window.sms.game === 'sm64ds') {
+      const capsCheck = make('input', { type: 'checkbox', checked: Boolean(project.unlockCaps) });
+      capsCheck.addEventListener('change', () => editor().change('Unlock power-up boxes', () => { if (capsCheck.checked) editor().project.unlockCaps = true; else delete editor().project.unlockCaps; }));
+      rows.push(make('label', { className: 'world-check', title: window.sms.game === 'sm64' ? 'Unlock Wing, Metal, and Vanish Cap boxes (all 3 cap switches pressed)' : 'Unlock Red ? power-up blocks (Red Switch pressed)' }, capsCheck, make('span', { textContent: window.sms.game === 'sm64' ? 'Unlock power-up boxes (Wing / Metal / Vanish Caps)' : 'Unlock red ? power-up boxes (Red Switch)' })));
+    }
     return rows;
   }
   function renderStageOpts() {
@@ -553,7 +561,7 @@
           make('label', { className: 'gx-row' }, make('span', { textContent: 'Window resolution' }), res),
           numRow('Audio volume (%)', state.sm64.volume, 0, 100, v => save(s => { s.sm64.volume = v; }), 'Passed to sm64coopdx / Mupen64Plus'),
           numRow('Default starting lives', state.lives.sm64, 1, 99, v => save(s => { s.lives.sm64 = v; })),
-          make('p', { className: 'helper', textContent: 'sm64coopdx runs natively at 60+ FPS via Lua mod (warp, start, moved/removed objects, jump/gravity/run physics, lives & retry). Switch to Mupen64Plus for ROM-level edits, custom .glb/.obj models, or skybox/music/text patches.' })));
+          make('p', { className: 'helper', textContent: 'sm64coopdx runs natively at 60+ FPS via Lua mod (warp, start, moved/removed/added objects, cap switches, jump/gravity/run physics, lives & retry). Switch to Mupen64Plus for ROM-level edits, custom .glb/.obj models, or skybox/music/text patches.' })));
       } else if (activeTab === 'sm64ds') {
         main.replaceChildren(make('section', {}, make('h3', { textContent: 'Super Mario 64 DS (melonDS / DeSmuME)' }),
           numRow('ARM9 CPU Overclock (%)', state.sm64ds.overclock ?? 300, 100, 1000, v => save(s => { s.sm64ds.overclock = Math.round(v / 10) * 10; }), 'melonDS-mp CPUOverclock (100% = 67 MHz stock, 200% = 133 MHz DSi, 300% = 200 MHz for smooth 60 FPS)'),
@@ -564,6 +572,46 @@
     };
     draw();
     dialog.addEventListener('close', () => { search.hidden = false; }, { once: true });
+  });
+
+  // --- Live Sync (Unity-style real-time tracking & live physics/teleport for Mario Galaxy) ---
+  let liveOn = false, liveSource = null, liveLastAt = 0, liveTimer = null;
+  const liveBtn = $('gx-live'), liveDot = $('gx-live-dot'), liveFollowWrap = $('gx-live-follow-wrap'), liveFollow = $('gx-live-follow'), liveTp = $('gx-live-tp');
+  async function sendLiveCmd(cmd) {
+    try {
+      await fetch('/api/live/cmd', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-level-editor': '1' }, body: JSON.stringify({ cmd }) });
+    } catch (_) { /* ignore when disconnected */ }
+  }
+  function setLive(on) {
+    liveOn = Boolean(on);
+    liveBtn?.classList.toggle('gx-live-on', liveOn);
+    if (liveFollowWrap) liveFollowWrap.hidden = !liveOn;
+    if (liveTp) liveTp.hidden = !liveOn;
+    if (!liveOn) {
+      liveSource?.close(); liveSource = null;
+      if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
+      liveDot?.classList.remove('connected');
+      editor()?.livePose(null, false);
+      return;
+    }
+    liveSource = new EventSource('/api/live/stream');
+    liveSource.onmessage = ev => {
+      try {
+        const pose = JSON.parse(ev.data);
+        liveLastAt = Date.now();
+        liveDot?.classList.add('connected');
+        editor()?.livePose(pose, Boolean(liveFollow?.checked));
+      } catch (_) {}
+    };
+    liveTimer = setInterval(() => { if (Date.now() - liveLastAt > 2500) liveDot?.classList.remove('connected'); }, 1000);
+    editor()?.flash('Live Sync enabled: play a Galaxy stage to track Mario & edit physics in real time.');
+  }
+  liveBtn?.addEventListener('click', () => setLive(!liveOn));
+  liveTp?.addEventListener('click', () => {
+    const target = editor()?.selected?.transform?.position || editor()?.level?.start?.position;
+    if (!target) { editor()?.flash('Select an object first to teleport Mario there.', true); return; }
+    sendLiveCmd(`tp ${target[0].toFixed(2)} ${target[1].toFixed(2)} ${target[2].toFixed(2)}`);
+    editor()?.flash(`Teleported Mario to (${target.map(Math.round).join(', ')}).`);
   });
 
   // SM64: import a .glb or .obj model and place it as an object with solid ground.

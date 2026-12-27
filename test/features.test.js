@@ -262,22 +262,30 @@ test('dolphin: livesPatch finds and patches starting lives instruction', () => {
   assert.strictEqual(dolphin.livesPatch(dol, 0).length, 0);
 });
 
-test('sm64-coop: generates valid Lua mod for sm64coopdx with warp, physics, lives, and retry', () => {
+test('sm64-coop: generates valid Lua mod for sm64coopdx with warp, physics, lives, retry, caps, and added objects', () => {
   const fakeSm64 = {
     known: s => s,
     scene: () => ({ number: 9, index: 1 }),
     placed: () => [{ id: 'bob-1|obj|0', position: [100, 200, 300] }],
+    item: () => ({ model: 0xc0, behaviour: 0x1300472c, param: 0x00010000, acts: 0x1f }),
+    behaviour: () => 'bhvGoomba',
+    settled: (item) => ({ param: item.param, acts: item.acts }),
   };
   const lua = luaMod(fakeSm64, {
     name: 'Fast Bob-omb', base: 'bob-1',
     edits: { 'bob-1|obj|0': { transform: { position: [150, 250, 350], rotation: [0, 90, 0], scale: [1, 1, 1] } } },
+    added: [{ source: { id: 'bob-1|obj|99' }, transform: { position: [500, 100, -200], rotation: [0, 45, 0], scale: [1, 1, 1] } }],
     physics: { jump: { 0: 63 }, gravity: { 0: 2 }, runSpeed: { 0: 48 } },
-    lives: 10, retry: true,
+    lives: 10, retry: true, unlockCaps: true,
   }, { star: 2 });
   assert.match(lua, /TARGET_LEVEL = 9/);
   assert.match(lua, /TARGET_ACT = 2/);
   assert.match(lua, /START_LIVES = 10/);
   assert.match(lua, /RETRY_ON_GAMEOVER = true/);
+  assert.match(lua, /UNLOCK_CAPS = true/);
+  assert.match(lua, /SAVE_FLAG_HAVE_WING_CAP/);
+  assert.match(lua, /"id_bhvGoomba",192,500,100,-200/);
+  assert.match(lua, /spawn_non_sync_object/);
   assert.match(lua, /JUMP_SCALE = 1\.5000/);
   assert.match(lua, /GRAV_SCALE = 0\.5000/);
   assert.match(lua, /warp_to_level\(TARGET_LEVEL, TARGET_AREA, TARGET_ACT\)/);
@@ -299,4 +307,52 @@ test('galaxy: volumeMesh builds translucent 3D cube, sphere and cylinder volumes
   assert.strictEqual(sphere.meshes[0].index.length, 10 * 16 * 6);
   const cyl = volumeMesh('area', 'cylinder', false);
   assert.strictEqual(cyl.meshes[0].index.length, 18 * 12);
+});
+
+test('sm64ds: opening sets Red Switch flag bit 0x20000 when unlockCaps is enabled', () => {
+  const { Sm64ds } = require('../sm64ds');
+  const off = Sm64ds.prototype.opening.call({}, 6, { star: 1, character: 'Mario', unlockCaps: false });
+  const on = Sm64ds.prototype.opening.call({}, 6, { star: 1, character: 'Mario', unlockCaps: true });
+  assert.ok(off.some(([, v]) => v === 0x287));
+  assert.ok(on.some(([, v]) => v === 0x20287));
+});
+
+test('server: Live Sync bridges UDP pose packets to SSE stream and forwards commands', async t => {
+  const dgram = require('dgram'), http = require('http');
+  const { createApp, settings } = require('../server');
+  const port = 18790;
+  const app = createApp({ ...settings(), port });
+  await new Promise(r => app.listen(port, '127.0.0.1', r));
+  t.after(() => app.close());
+
+  const sender = dgram.createSocket('udp4');
+  t.after(() => sender.close());
+  await new Promise(r => sender.bind(0, '127.0.0.1', r));
+
+  // Connect SSE client and send a UDP pose packet
+  const gotPose = new Promise((resolve, reject) => {
+    const req = http.get({ host: '127.0.0.1', port, path: '/api/live/stream' }, res => {
+      let buf = '';
+      res.on('data', chunk => {
+        buf += chunk.toString('utf8');
+        const m = /data: (\{.*\})/.exec(buf);
+        if (m) { req.destroy(); resolve(JSON.parse(m[1])); }
+      });
+    });
+    req.on('error', reject);
+    setTimeout(() => sender.send(Buffer.from('P HeavensDoorGalaxy 123.50 45.00 -67.25 0.00 90.00 0.00\n'), port + 1, '127.0.0.1'), 50);
+  });
+  const pose = await gotPose;
+  assert.strictEqual(pose.stage, 'HeavensDoorGalaxy');
+  assert.deepStrictEqual(pose.position, [123.5, 45, -67.25]);
+
+  // Verify POST /api/live/cmd delivers UDP command back to sender's port
+  const gotCmd = new Promise(resolve => sender.once('message', msg => resolve(msg.toString('utf8').trim())));
+  await new Promise((resolve, reject) => {
+    const body = JSON.stringify({ cmd: 'tp 10 20 30' });
+    const req = http.request({ host: '127.0.0.1', port, path: '/api/live/cmd', method: 'POST', headers: { 'Content-Type': 'application/json', 'x-level-editor': '1', 'Content-Length': Buffer.byteLength(body) } }, res => { res.resume(); res.on('end', resolve); });
+    req.on('error', reject);
+    req.end(body);
+  });
+  assert.strictEqual(await gotCmd, 'tp 10 20 30');
 });

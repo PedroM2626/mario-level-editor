@@ -1,18 +1,28 @@
-/* The level editor's mod code: sets Mario's numbers and, for Play, starts the game in the edited stage.
+/* The level editor's mod code: sets Mario's numbers, starts the game in the edited stage for Play,
+   and provides optional Live Sync over localhost UDP (ports 8766/8767) via Luma's net.local service.
    The editor writes the settings into its copy of this library, in the space `settings` keeps for them:
      stage NAME SCENARIO [Luigi]
      number FIELD INDEX VALUE        (Mario's; VALUE with six decimals)
      luigi FIELD INDEX VALUE
      music STAGE OTHER               (STAGE plays the song of OTHER)
+     lives N
+     retry 1
    Built without a C runtime; see build-mod.bat. */
 #include <stdint.h>
 #include <luma.h>
+#include <luma_net.h>
 
 int _fltused = 0;
 
+typedef struct { float x, y, z; } Vec3f;
+
 static const LumaCore* core = 0;
 static const LumaMod* self_mod = 0;
-static const LumaFunction *fn_change_stage, *fn_create_file, *fn_load_file, *fn_save_busy, *fn_stage_name, *fn_swing, *fn_constant, *fn_clip_holder, *fn_base_matrix, *fn_shadow_matrix, *fn_get_left, *fn_add_left;
+static const LumaNetLocalService* net = 0;
+static LumaHandle live_sock = 0;
+static uint16_t live_editor_port = 8766;
+
+static const LumaFunction *fn_change_stage, *fn_create_file, *fn_load_file, *fn_save_busy, *fn_stage_name, *fn_swing, *fn_constant, *fn_clip_holder, *fn_base_matrix, *fn_shadow_matrix, *fn_get_left, *fn_add_left, *fn_player_pos, *fn_player_rot, *fn_set_player_pos;
 
 #define SETTINGS_ROOM 65536
 __declspec(dllexport) struct { char mark[16]; char text[SETTINGS_ROOM]; char end[16]; } settings = {"@LEVEL-SETTINGS", "", "@SETTINGS-END"};
@@ -45,6 +55,117 @@ static double number(const char* s) {
     while (*s >= '0' && *s <= '9') value = value * 10 + (*s++ - '0');
     if (*s == '.') for (s++; *s >= '0' && *s <= '9'; s++, place *= 0.1) value += (*s - '0') * place;
     return negative ? -value : value;
+}
+
+static int append_str(char* dst, int pos, int max, const char* s) {
+    while (*s && pos < max - 1) dst[pos++] = *s++;
+    dst[pos] = 0;
+    return pos;
+}
+static int append_fixed2(char* dst, int pos, int max, float v) {
+    if (v != v) v = 0.0f; /* NaN guard */
+    if (v < -9999999.0f) v = -9999999.0f;
+    if (v > 9999999.0f) v = 9999999.0f;
+    int64_t scaled = (int64_t)(v * 100.0f + (v >= 0.0f ? 0.5f : -0.5f));
+    if (scaled < 0) { if (pos < max - 1) dst[pos++] = '-'; scaled = -scaled; }
+    int64_t whole = scaled / 100, frac = scaled % 100;
+    char tmp[24];
+    int n = 0;
+    if (whole == 0) tmp[n++] = '0';
+    else while (whole > 0 && n < 20) { tmp[n++] = (char)('0' + (whole % 10)); whole /= 10; }
+    while (n > 0 && pos < max - 1) dst[pos++] = tmp[--n];
+    if (pos < max - 3) {
+        dst[pos++] = '.';
+        dst[pos++] = (char)('0' + (frac / 10));
+        dst[pos++] = (char)('0' + (frac % 10));
+    }
+    dst[pos] = 0;
+    return pos;
+}
+
+static void apply_command(const char* p, const char* end) {
+    char kind[16], a[64], b[32], c[32];
+    p = word(p, end, kind, sizeof(kind));
+    if (same(kind, "number") || same(kind, "luigi")) {
+        p = word(p, end, a, sizeof(a));
+        p = word(p, end, b, sizeof(b));
+        p = word(p, end, c, sizeof(c));
+        int32_t who = same(kind, "luigi"), index = (int32_t)number(b);
+        const char* name = a;
+        float value = (float)number(c);
+        uint8_t done = 0;
+        void* args[5] = {0, &who, (void*)&name, &index, &value};
+        if (fn_constant) fn_constant->invoke(args, &done);
+    } else if (same(kind, "tp") && fn_set_player_pos) {
+        p = word(p, end, a, sizeof(a));
+        p = word(p, end, b, sizeof(b));
+        p = word(p, end, c, sizeof(c));
+        Vec3f pos = {(float)number(a), (float)number(b), (float)number(c)};
+        void* args[2] = {0, &pos};
+        fn_set_player_pos->invoke(args, 0);
+    } else if (same(kind, "lives") && fn_get_left && fn_add_left) {
+        p = word(p, end, a, sizeof(a));
+        int32_t want = (int32_t)number(a), cur = 0;
+        if (want >= 1 && want <= 99) {
+            fn_get_left->invoke(0, &cur);
+            int32_t diff = want - cur;
+            if (diff != 0) { void* la[2] = {0, &diff}; fn_add_left->invoke(la, 0); }
+        }
+    } else if (same(kind, "stage") && fn_change_stage) {
+        p = word(p, end, a, sizeof(a));
+        p = word(p, end, b, sizeof(b));
+        int32_t sc = (int32_t)number(b);
+        if (a[0] && sc >= 1) {
+            const char* name = a;
+            void* ca[3] = {0, (void*)&name, &sc};
+            fn_change_stage->invoke(ca, 0);
+        }
+    }
+}
+
+static void on_live_udp(void* user, const LumaEvent* ev) {
+    (void)user;
+    if (!net || !live_sock || !ev || ev->kind != LUMA_NET_EVENT_DATAGRAM) return;
+    char buf[512];
+    for (int guard = 0; guard < 16; guard++) {
+        int64_t got = net->take_datagram(self_mod, live_sock, buf, sizeof(buf) - 1, 0);
+        if (got <= 0) break;
+        buf[got] = 0;
+        const char *p = buf, *end = buf + got;
+        while (p < end) {
+            const char* nl = p;
+            while (nl < end && *nl != '\n') nl++;
+            if (nl > p) apply_command(p, nl);
+            p = nl + 1;
+        }
+    }
+}
+
+static void send_live_pose(const char* now) {
+    if (!net || !live_sock || !now || !now[0] || !fn_player_pos) return;
+    Vec3f* pos = 0;
+    Vec3f* rot = 0;
+    fn_player_pos->invoke(0, &pos);
+    if (!pos) return;
+    if (fn_player_rot) fn_player_rot->invoke(0, &rot);
+    char buf[192];
+    int n = 0;
+    n = append_str(buf, n, sizeof(buf), "P ");
+    n = append_str(buf, n, sizeof(buf), now);
+    n = append_str(buf, n, sizeof(buf), " ");
+    n = append_fixed2(buf, n, sizeof(buf), pos->x);
+    n = append_str(buf, n, sizeof(buf), " ");
+    n = append_fixed2(buf, n, sizeof(buf), pos->y);
+    n = append_str(buf, n, sizeof(buf), " ");
+    n = append_fixed2(buf, n, sizeof(buf), pos->z);
+    n = append_str(buf, n, sizeof(buf), " ");
+    n = append_fixed2(buf, n, sizeof(buf), rot ? rot->x : 0.0f);
+    n = append_str(buf, n, sizeof(buf), " ");
+    n = append_fixed2(buf, n, sizeof(buf), rot ? rot->y : 0.0f);
+    n = append_str(buf, n, sizeof(buf), " ");
+    n = append_fixed2(buf, n, sizeof(buf), rot ? rot->z : 0.0f);
+    n = append_str(buf, n, sizeof(buf), "\n");
+    net->send_to(self_mod, live_sock, "127.0.0.1", live_editor_port, buf, (uint64_t)n);
 }
 
 static void read_settings(void) {
@@ -94,9 +215,12 @@ static int busy(void) {
 static int32_t on_frame(LumaCall* call, void* user) {
     (void)call; (void)user;
     frames++;
-    if (phase == 4) return 0;
     const char* now = 0;
     fn_stage_name->invoke(0, &now);
+    if (live_sock && (frames & 1u) == 0 && now && now[0] && !same(now, "Boot") && !same(now, "FileSelect")) {
+        send_live_pose(now);
+    }
+    if (phase == 4) return 0;
     int32_t slot = 1;
     uint8_t yes = 1;
     if (phase == 0 && now && now[0] && !same(now, "Boot") && frames >= 30) {
@@ -218,6 +342,14 @@ static int32_t start(const LumaCore* given, const LumaMod* mod) {
     self_mod = mod;
     read_settings();
     if (!stage[0]) phase = 4;
+    if (core && core->service) {
+        net = (const LumaNetLocalService*)core->service(self_mod, LUMA_NET_LOCAL_NAME, LUMA_NET_LOCAL_MAJOR, 1u);
+        if (net && net->udp_open) {
+            if (net->udp_open(self_mod, 8767, 0, on_live_udp, 0, &live_sock) != LUMA_OK) {
+                net->udp_open(self_mod, 0, 0, on_live_udp, 0, &live_sock);
+            }
+        }
+    }
     return 0;
 }
 
@@ -230,6 +362,9 @@ static const LumaImport imports[] = {
     LUMA_FUNCTION(fn_swing, "MR::setPlayerSwingPermission", "void(bool)"),
     LUMA_FUNCTION(fn_get_left, "GameDataFunction::getPlayerLeft", "s32()"),
     LUMA_FUNCTION(fn_add_left, "GameDataFunction::addPlayerLeft", "void(int)"),
+    LUMA_FUNCTION(fn_player_pos, "MR::getPlayerPos", "Vec3f *()"),
+    LUMA_FUNCTION(fn_player_rot, "MR::getPlayerRotate", "Vec3f *()"),
+    LUMA_FUNCTION(fn_set_player_pos, "MR::setPlayerPos", "void(const Vec3f &)"),
     LUMA_FUNCTION(fn_constant, "setMarioConstant", "bool(s32, const char *, s32, f32)"),
     LUMA_FUNCTION(fn_clip_holder, "MR::isExistClipAreaHolder", "bool()"),
     LUMA_FUNCTION(fn_base_matrix, "LiveActor::getBaseMtx", "MtxPtr() const"),

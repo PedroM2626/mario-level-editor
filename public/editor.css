@@ -80,3 +80,6 @@ select.gx-changed { border-color: #1f7fd0 !important; background: #e3f1fd !impor
 .gx-level-item.active { background: #17343d; color: #fff; font-weight: 600; }
 #gx-stage-opts { margin: 10px 0; padding: 8px 0; border-top: 1px solid #d8e6e6; border-bottom: 1px solid #d8e6e6; }
 #gx-stage-opts h3 { margin: 0 0 6px; font-size: 13px; color: #45656f; }
+.gx-live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #8aa0a8; margin-right: 6px; vertical-align: middle; }
+.gx-live-on { border-color: #1e9e52 !important; color: #126b36 !important; font-weight: 600; }
+.gx-live-dot.connected { background: #1ec964; box-shadow: 0 0 6px #1ec964; }
