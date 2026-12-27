@@ -570,6 +570,11 @@
           numRow('Default starting lives', state.lives.sm64, 1, 99, v => save(s => { s.lives.sm64 = v; })),
           make('p', { className: 'helper', textContent: 'sm64coopdx runs natively at 60+ FPS via Lua mod (warp, start, moved/removed/added objects, cap switches, jump/gravity/run physics, lives & retry). Switch to Mupen64Plus for ROM-level edits, custom .glb/.obj models, or skybox/music/text patches.' })));
       } else if (activeTab === 'sm64ds') {
+        const eng = make('select', {},
+          new Option('Native PC Port (Tango — HD, 60+ FPS, analog)', 'native'),
+          new Option('melonDS Emulator (full ROM edits, added objects & physics)', 'melonds'));
+        eng.value = state.sm64ds.engine || 'native';
+        eng.addEventListener('change', () => save(s => { s.sm64ds.engine = eng.value; }));
         const rend = make('select', {},
           new Option('Software Threaded (1x, guaranteed 60 FPS)', '0'),
           new Option('OpenGL Compute (HD upscaling, recommended for HD)', '2'),
@@ -584,15 +589,16 @@
         bp.addEventListener('change', () => save(s => { s.sm64ds.betterPolygons = bp.checked; }));
         const sf = make('input', { type: 'checkbox', checked: Boolean(state.sm64ds.screenFilter) });
         sf.addEventListener('change', () => save(s => { s.sm64ds.screenFilter = sf.checked; }));
-        main.replaceChildren(make('section', {}, make('h3', { textContent: 'Super Mario 64 DS (melonDS / DeSmuME)' }),
-          make('label', { className: 'gx-row', title: 'Software is 1x with guaranteed 60 FPS; OpenGL Compute gives HD 3D upscaling with HiresCoordinates off for smoother 60 FPS' }, make('span', { textContent: '3D Renderer' }), rend),
-          make('label', { className: 'gx-row', title: 'Internal 3D resolution multiplier (OpenGL / OpenGL Compute only)' }, make('span', { textContent: 'Resolution scale' }), sc),
-          make('label', { className: 'world-check', title: 'Improves polygon splitting in OpenGL modes' }, bp, make('span', { textContent: 'Better polygons (OpenGL)' })),
-          make('label', { className: 'world-check', title: 'Bilinear smoothing on the DS screen (works in Software and OpenGL)' }, sf, make('span', { textContent: 'Screen filter (bilinear smoothing)' })),
-          numRow('ARM9 CPU Overclock (%)', state.sm64ds.overclock ?? 300, 100, 1000, v => save(s => { s.sm64ds.overclock = Math.round(v / 10) * 10; }), 'melonDS-mp CPUOverclock (100% = 67 MHz stock, 200% = 133 MHz DSi, 300% = 200 MHz for smooth 60 FPS)'),
-          numRow('Audio volume (%)', state.sm64ds.volume, 0, 100, v => save(s => { s.sm64ds.volume = v; }), 'Written to melonDS.toml / desmume.ini Volume'),
+        main.replaceChildren(make('section', {}, make('h3', { textContent: 'Super Mario 64 DS (Native PC Port / melonDS)' }),
+          make('label', { className: 'gx-row', title: 'Native PC Port runs at 60+ FPS in HD widescreen with analog stick; switch to melonDS for added objects, custom physics, or ROM patches' }, make('span', { textContent: 'Play engine' }), eng),
+          make('label', { className: 'gx-row', title: 'melonDS only: Software is 1x with guaranteed 60 FPS' }, make('span', { textContent: 'melonDS 3D Renderer' }), rend),
+          make('label', { className: 'gx-row', title: 'melonDS only: internal 3D resolution multiplier' }, make('span', { textContent: 'melonDS Resolution scale' }), sc),
+          make('label', { className: 'world-check', title: 'melonDS only: improves polygon splitting in OpenGL modes' }, bp, make('span', { textContent: 'Better polygons (melonDS OpenGL)' })),
+          make('label', { className: 'world-check', title: 'melonDS only: bilinear smoothing on the DS screen' }, sf, make('span', { textContent: 'Screen filter (melonDS)' })),
+          numRow('melonDS ARM9 Overclock (%)', state.sm64ds.overclock ?? 300, 100, 1000, v => save(s => { s.sm64ds.overclock = Math.round(v / 10) * 10; }), 'melonDS-mp CPUOverclock'),
+          numRow('Audio volume (%)', state.sm64ds.volume, 0, 100, v => save(s => { s.sm64ds.volume = v; }), 'Passed to walk_window.exe / melonDS.toml'),
           numRow('Default starting lives', state.lives.sm64ds, 1, 99, v => save(s => { s.lives.sm64ds = v; })),
-          make('p', { className: 'helper', textContent: state.dsFps60 === true ? '60 FPS ROM detected (sm64ds60fps.xdelta active).' : state.dsFps60 === false ? '30 FPS native ROM detected.' : 'ROM framerate is checked when Super Mario 64 DS is open.' })));
+          make('p', { className: 'helper', textContent: 'Native PC Port (Tango) applies moved/removed objects, start position, and Red Switch unlock directly to an isolated romdata.bin copy at 60+ FPS HD. Switch to melonDS for added objects or custom physics patches.' })));
       }
     };
     draw();

@@ -364,3 +364,27 @@ test('live: gdbPacket computes valid RSP checksum', () => {
   const { gdbPacket } = require('../live');
   assert.strictEqual(gdbPacket('m209a47c,4'), '$m209a47c,4#97');
 });
+
+test('sm64ds-port: patchRomdata patches overlay objects and updates manifest SHA-256', () => {
+  const crypto = require('crypto'), { patchRomdata } = require('../sm64ds-port');
+  const ov = Buffer.alloc(64);
+  ov.writeUInt16LE(42, 16); ov.writeInt16LE(100, 18); ov.writeInt16LE(200, 20); ov.writeInt16LE(300, 22);
+  const romdata = Buffer.concat([Buffer.alloc(32), ov]);
+  const manifest = `# romdata-manifest v1 0000 96\npart\tov014\t32\t64\t0000\n`;
+  const fakeDs = {
+    known: s => s,
+    stage: () => ({ number: 6 }),
+    placed: () => [{ id: 'stage-6|0|0', kind: 0, object: 42, size: 16, position: [100, 200, 300], yaw: 0, args: [0, 0, 0] }],
+    settled: item => ({ args: item.args, star: 0 }),
+  };
+  const res = patchRomdata(romdata, manifest, fakeDs, {
+    base: 'stage-6',
+    edits: { 'stage-6|0|0': { transform: { position: [500, 600, 700], rotation: [0, 90, 0], scale: [1, 1, 1] } } },
+  });
+  assert.strictEqual(res.patched, 1);
+  assert.strictEqual(res.romdata.readInt16LE(32 + 18), 500);
+  assert.strictEqual(res.romdata.readInt16LE(32 + 20), 600);
+  assert.strictEqual(res.romdata.readInt16LE(32 + 22), 700);
+  const wantTotal = crypto.createHash('sha256').update(res.romdata).digest('hex');
+  assert.ok(res.manifest.includes(wantTotal));
+});

@@ -14,7 +14,7 @@ function settings() {
   const home = LOCAL, file = path.join(home, 'settings.json');
   let saved = {};
   try { saved = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (error) { if (error.code !== 'ENOENT') throw new Error(`${file}: ${error.message}`); }
-  return { home, port: 8765, launcher: path.join(LOCAL, 'sms-launcher-src'), galaxyFiles: '', galaxy2Files: '', library: path.join(home, 'library'), sunshineDisc: '', sunshinePort: '', sunshinePortDisc: '', dolphin: '', dolphinFolder: path.join(process.env.APPDATA || home, 'Dolphin Emulator'), sm64Rom: '', sm64Source: '', mupen64plus: '', sm64coopdx: '', sm64dsRom: '', melonds: '', desmume: '', nebulaSource: path.join(LOCAL, 'nebula-release-src'),
+  return { home, port: 8765, launcher: path.join(LOCAL, 'sms-launcher-src'), galaxyFiles: '', galaxy2Files: '', library: path.join(home, 'library'), sunshineDisc: '', sunshinePort: '', sunshinePortDisc: '', dolphin: '', dolphinFolder: path.join(process.env.APPDATA || home, 'Dolphin Emulator'), sm64Rom: '', sm64Source: '', mupen64plus: '', sm64coopdx: '', sm64dsRom: '', sm64dsPort: '', melonds: '', desmume: '', nebulaSource: path.join(LOCAL, 'nebula-release-src'),
     nebulaInstall: path.join(LOCAL, 'nebula-portable/versions/2.0.0'), nebulaPak: path.join(LOCAL, 'nebula-portable/content/game.pak'), ...saved };
 }
 
@@ -50,7 +50,7 @@ function createApp(config) {
   const levelsDir = game => path.join(config.home, 'levels', game);
   const levelFile = (game, file) => { const at = path.resolve(String(file || '')); if (path.dirname(at) !== path.resolve(levelsDir(game)) || !at.endsWith('.json')) throw new Error('That level is not in the editor\'s folder.'); return at; };
   const check = (game, input) => checked(lib(game), game, input);
-  const DEFAULT_PREFS = { retryDefault: false, lives: { galaxy: 4, sunshine: 4, sm64: 4, sm64ds: 4 }, sunshine: { engine: 'native', frameRate: 60, fps60: true, volume: 100 }, sm64: { engine: 'coopdx', volume: 100, resolution: '960x720' }, sm64ds: { volume: 100, overclock: 300, renderer: 0, scale: 3, betterPolygons: false, screenFilter: false } };
+  const DEFAULT_PREFS = { retryDefault: false, lives: { galaxy: 4, sunshine: 4, sm64: 4, sm64ds: 4 }, sunshine: { engine: 'native', frameRate: 60, fps60: true, volume: 100 }, sm64: { engine: 'coopdx', volume: 100, resolution: '960x720' }, sm64ds: { engine: 'native', volume: 100, overclock: 300, renderer: 0, scale: 3, betterPolygons: false, screenFilter: false } };
   const loadPrefs = () => {
     const p = config.prefs || {};
     return {
@@ -72,6 +72,7 @@ function createApp(config) {
       sunshine: { engine: next?.sunshine?.engine === 'dolphin' ? 'dolphin' : 'native', frameRate: [30, 60, 120].includes(Number(next?.sunshine?.frameRate)) ? Number(next.sunshine.frameRate) : 60, fps60: next?.sunshine?.fps60 !== false, volume: cleanNum(next?.sunshine?.volume, 0, 100, 100) },
       sm64: { engine: next?.sm64?.engine === 'mupen64plus' ? 'mupen64plus' : 'coopdx', volume: cleanNum(next?.sm64?.volume, 0, 100, 100), resolution: /^\d{3,4}x\d{3,4}$/.test(String(next?.sm64?.resolution || '')) ? String(next.sm64.resolution) : '960x720' },
       sm64ds: {
+        engine: next?.sm64ds?.engine === 'melonds' ? 'melonds' : 'native',
         volume: cleanNum(next?.sm64ds?.volume, 0, 100, 100),
         overclock: cleanNum(next?.sm64ds?.overclock, 100, 1000, 300),
         renderer: [0, 1, 2].includes(Number(next?.sm64ds?.renderer)) ? Number(next.sm64ds.renderer) : 0,
@@ -159,6 +160,10 @@ function createApp(config) {
         const { luaMod } = require('./sm64-coop');
         const lua = luaMod(lib(g), worked(g, input), { star: scenario });
         return emulator.playCoop({ program: config.sm64coopdx, root: path.join(config.home, 'play-sm64coopdx'), lua, volume: prefs.sm64.volume, resolution: prefs.sm64.resolution });
+      }
+      if (g === 'sm64ds' && prefs.sm64ds.engine !== 'melonds' && config.sm64dsPort && fs.existsSync(config.sm64dsPort)) {
+        const sm64dsPort = require('./sm64ds-port');
+        return sm64dsPort.playNative({ program: config.sm64dsPort, root: path.join(config.home, 'play-sm64ds-native'), ds: lib(g), project: worked(g, input), star: scenario, volume: prefs.sm64ds.volume });
       }
       if (g === 'sm64' || g === 'sm64ds') {
         const program = g === 'sm64' ? config.mupen64plus : (config.melonds && fs.existsSync(config.melonds) ? config.melonds : config.desmume), rom = lib(g).build(worked(g, input), { play: { star: scenario, character } });
