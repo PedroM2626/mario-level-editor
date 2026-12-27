@@ -3,6 +3,7 @@
 // load, model) from extracted disc files, and turns a project into a Nebula mod of table patches.
 const fs = require('fs'), path = require('path');
 const { bcsv, writeBcsv, kcl, toWorld, toLocal, matrix, apply } = require('./formats');
+const { Mesh } = require('./mesh');
 const facts = require('./facts');
 const { Second, PREFIX } = require('./galaxy2');
 const { readPak } = require('./pak'), { readGalaxy } = require('./texts'), { changesOf } = require('./tables');
@@ -170,14 +171,14 @@ class Galaxy {
     const objects = [], zones = this.zones(scene), solid = { position: [], codes: [] };
     zones.forEach((zone, z) => {
       for (const item of this.placed(zone.name)) {
-        const model = item.table === 'rail' ? null : item.table === 'startinfo' ? this.modelOf('Mario') : this.modelOf(item.name, item.row), transform = toWorld(zone.place, item.local);
+        const model = item.table === 'rail' ? null : item.table === 'startinfo' ? this.modelOf('Mario') : this.modelOf(item.name, item.row) || this.volumeOf(item), transform = toWorld(zone.place, item.local);
         const main = z === 0 && item.table === 'startinfo' && item.row.MarioNo === 0;
         // a zone placed twice shows twice; both are the same rows
         const again = zones.slice(0, z).filter(other => other.name === zone.name).length;
         objects.push({ id: again ? `${item.id}|${again}` : item.id, type: main ? 'Mario' : item.type, variant: `${zone.name} · ${item.layer} · ${item.table}`, name: '', label: main ? "Mario's start" : item.label,
           category: item.table === 'rail' ? 'markers' : this.category(item.table, item.name), key: `${item.table}:${item.name}`, transform, model, note: this.note(item),
           zone: z, zoneName: zone.name, layer: item.layer, table: item.table, fixed: /^(planetobjinfo|mappartsinfo)$/.test(item.table) || /sky|^VR/i.test(item.name) });
-        if (model && item.table !== 'startinfo') this.addSolid(solid, model.slice(7), transform);
+        if (model && !model.startsWith('vol|') && item.table !== 'startinfo') this.addSolid(solid, model.slice(7), transform);
       }
     });
     const start = objects.find(o => o.type === 'Mario') || objects.find(o => o.table === 'startinfo') || objects.find(o => o.model);
@@ -214,8 +215,23 @@ class Galaxy {
     for (const code of mesh.codes) out.codes.push(code);
   }
 
+  // Translucent 3D volume reference for invisible gravity fields, areas, and camera cubes (Whitehole-Neo style).
+  volumeOf(item) {
+    const role = item.table === 'planetobjinfo' && /gravity/i.test(item.name) || this.category(item.table, item.name) === 'nature' ? 'gravity'
+      : item.table === 'cameracubeinfo' ? 'camera'
+      : item.table === 'areaobjinfo' ? 'area' : null;
+    if (!role) return null;
+    const shapeNo = item.row?.AreaShapeNo;
+    let shape = 'cube', centered = shapeNo === 1 || /CenterOrigin/i.test(item.name);
+    if (shapeNo === 2 || /Sphere|PointGravity|DiskGravity|BarrelGravity/i.test(item.name)) { shape = 'sphere'; centered = true; }
+    else if (shapeNo === 3 || /Cylinder|Cone|Torus|Segment|Wire/i.test(item.name)) { shape = 'cylinder'; }
+    return `vol|${role}|${shape}|${centered ? 'c' : 'b'}`;
+  }
+
   model(ref) {
-    const [kind, name] = String(ref).split('|'), files = kind === 'object' && this.object(name);
+    const [kind, name, shape, origin] = String(ref).split('|');
+    if (kind === 'vol') return volumeMesh(name, shape, origin === 'c');
+    const files = kind === 'object' && this.object(name);
     if (!files) throw new Error('That model is not in the game files.');
     const models = [...files.keys()].filter(file => /^[^/]+\.b[dm][dl]$/.test(file));
     const file = models.find(f => f.replace(/\.\w+$/, '') === name.toLowerCase()) || models[0];
@@ -713,4 +729,35 @@ function withSettings(library, text) {
 }
 const modId = name => `level-${String(name).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'edit'}`;
 
-module.exports = { Galaxy, modId, patched };
+// Builds a translucent 3D primitive mesh (unit extent 1000, scaled by object transform) for gravity/area/camera volumes.
+function volumeMesh(role, shape = 'cube', centered = false) {
+  const colors = { gravity: [0.15, 0.85, 0.30, 0.24], area: [0.20, 0.55, 1.0, 0.22], camera: [0.95, 0.25, 0.25, 0.22] };
+  const c = colors[role] || colors.area, m = new Mesh(), opts = { translucent: true, doubleSided: true };
+  const v = p => ({ p, c }), quad = (a, b, d, e) => { m.triangle(opts, [v(a), v(b), v(d)]); m.triangle(opts, [v(a), v(d), v(e)]); };
+  const r = 500, y0 = centered ? -r : 0, y1 = centered ? r : 2 * r;
+  if (shape === 'sphere') {
+    const lat = 10, lon = 16;
+    const pt = (i, j) => {
+      const th = Math.PI * i / lat, ph = 2 * Math.PI * j / lon, s = Math.sin(th);
+      return [r * s * Math.cos(ph), r * Math.cos(th), r * s * Math.sin(ph)];
+    };
+    for (let i = 0; i < lat; i++) for (let j = 0; j < lon; j++) quad(pt(i, j), pt(i + 1, j), pt(i + 1, j + 1), pt(i, j + 1));
+  } else if (shape === 'cylinder') {
+    const segs = 18;
+    for (let i = 0; i < segs; i++) {
+      const a0 = 2 * Math.PI * i / segs, a1 = 2 * Math.PI * (i + 1) / segs;
+      const x0 = r * Math.cos(a0), z0 = r * Math.sin(a0), x1 = r * Math.cos(a1), z1 = r * Math.sin(a1);
+      quad([x0, y0, z0], [x1, y0, z1], [x1, y1, z1], [x0, y1, z0]);
+      m.triangle(opts, [v([0, y1, 0]), v([x0, y1, z0]), v([x1, y1, z1])]);
+      m.triangle(opts, [v([0, y0, 0]), v([x1, y0, z1]), v([x0, y0, z0])]);
+    }
+  } else {
+    const p = [[-r, y0, -r], [r, y0, -r], [r, y0, r], [-r, y0, r], [-r, y1, -r], [r, y1, -r], [r, y1, r], [-r, y1, r]];
+    quad(p[0], p[1], p[2], p[3]); quad(p[4], p[7], p[6], p[5]);
+    quad(p[0], p[4], p[5], p[1]); quad(p[2], p[6], p[7], p[3]);
+    quad(p[1], p[5], p[6], p[2]); quad(p[3], p[7], p[4], p[0]);
+  }
+  return m.build();
+}
+
+module.exports = { Galaxy, modId, patched, volumeMesh };

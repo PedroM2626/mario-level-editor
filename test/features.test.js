@@ -282,3 +282,21 @@ test('sm64-coop: generates valid Lua mod for sm64coopdx with warp, physics, live
   assert.match(lua, /GRAV_SCALE = 0\.5000/);
   assert.match(lua, /warp_to_level\(TARGET_LEVEL, TARGET_AREA, TARGET_ACT\)/);
 });
+
+test('galaxy: volumeMesh builds translucent 3D cube, sphere and cylinder volumes', () => {
+  const { volumeMesh } = require('../galaxy');
+  const cube = volumeMesh('gravity', 'cube', false);
+  assert.strictEqual(cube.meshes.length, 1);
+  assert.strictEqual(cube.meshes[0].translucent, true);
+  assert.strictEqual(cube.meshes[0].doubleSided, true);
+  assert.strictEqual(cube.meshes[0].index.length, 36); // 6 faces * 2 tris * 3 verts
+  assert.deepStrictEqual(cube.bounds.min, [-500, 0, -500]);
+  assert.deepStrictEqual(cube.bounds.max, [500, 1000, 500]);
+  const centeredCube = volumeMesh('camera', 'cube', true);
+  assert.deepStrictEqual(centeredCube.bounds.min, [-500, -500, -500]);
+  assert.deepStrictEqual(centeredCube.bounds.max, [500, 500, 500]);
+  const sphere = volumeMesh('gravity', 'sphere', true);
+  assert.strictEqual(sphere.meshes[0].index.length, 10 * 16 * 6);
+  const cyl = volumeMesh('area', 'cylinder', false);
+  assert.strictEqual(cyl.meshes[0].index.length, 18 * 12);
+});

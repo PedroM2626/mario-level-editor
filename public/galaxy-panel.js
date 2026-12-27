@@ -8,7 +8,7 @@
   const show = { rails: false, areas: false, sounds: false, sky: true };
   const SHOW = [['rails', 'Rail points'], ['areas', 'Areas, cameras and gravity'], ['sounds', 'Sounds and events'], ['sky', 'Sky and background']];
 
-  const kindOf = o => o.table === 'rail' ? 'rails' : /^(areaobjinfo|cameracubeinfo)$/.test(o.table) || o.table === 'planetobjinfo' && !o.model ? 'areas' : /^(soundinfo|demoobjinfo|debugmoveinfo)$/.test(o.table) ? 'sounds' : o.category === 'decorations' && o.fixed ? 'sky' : null;
+  const kindOf = o => o.table === 'rail' ? 'rails' : /^(areaobjinfo|cameracubeinfo)$/.test(o.table) || o.table === 'planetobjinfo' && (!o.model || o.model.startsWith('vol|')) || o.category === 'nature' ? 'areas' : /^(soundinfo|demoobjinfo|debugmoveinfo)$/.test(o.table) ? 'sounds' : o.category === 'decorations' && o.fixed ? 'sky' : null;
   function hides(object) {
     if (plain && !galaxy) return Boolean(star && object.stars !== undefined && !(object.stars >> star - 1 & 1));
     if (!galaxy || object.added || !object.table) return false;
@@ -205,7 +205,7 @@
     const zones = galaxy && object.added ? [...new Set(editor().level.zones.map(z => z.name))] : [], into = zones.length > 1 ? make('select', {}, ...zones.map(name => new Option(name, name))) : null;
     if (into) { into.value = object.zone || editor().project.base; into.addEventListener('change', () => editor().change('Zone', () => { const own = editor().project.added.find(a => a.uid === object.id); if (into.value === editor().project.base) delete own.zone; else own.zone = into.value; })); }
     box.replaceChildren(...moving.fields.length ? [make('h3', { textContent: 'Movement' }), ...moving.fields.map(f => movementRow(f, object)), ...moving.notes.map(text => make('p', { className: 'helper', textContent: text }))] : [],
-      make('h3', { textContent: 'Properties' }), ...alike > 1 ? [all] : [], lockRow([object.id]), ...into ? [make('label', { className: 'gx-row' }, make('span', { textContent: 'Part of the zone' }), into)] : [], ...named.map(row), ...galaxy && object.model && !object.fixed ? [make('details', { open: Boolean(editor().project.ownModels?.[object.name || object.type]) }, make('summary', { textContent: 'A model of your own' }), ...modelRows(object))] : [], ...more('Switches, links and the rest', others), ...more('Unused arguments', spare));
+      make('h3', { textContent: 'Properties' }), ...alike > 1 ? [all] : [], lockRow([object.id]), ...into ? [make('label', { className: 'gx-row' }, make('span', { textContent: 'Part of the zone' }), into)] : [], ...named.map(row), ...galaxy && object.model && !object.model.startsWith('vol|') && !object.fixed ? [make('details', { open: Boolean(editor().project.ownModels?.[object.name || object.type]) }, make('summary', { textContent: 'A model of your own' }), ...modelRows(object))] : [], ...more('Switches, links and the rest', others), ...more('Unused arguments', spare));
     if (same) box.querySelectorAll('details').forEach((d, i) => { d.open ||= wasOpen[i]; });
   }
 
