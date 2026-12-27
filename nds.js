@@ -43,11 +43,10 @@ class Cartridge {
     this.fat = u32(0x48); this.names = u32(0x40);
     this.program = { base: u32(0x28), data: null };
     const at = u32(0x20), size = u32(0x2c), stored = rom.subarray(at, at + size);
-    // the program says where its compressed part ends; the words before "DEC00621" are its table
-    const mark = stored.indexOf(Buffer.from([0x21, 0x06, 0xc0, 0xde]));
-    if (mark < 0) throw new Error('This cartridge\'s program has an unknown form.');
-    this.mark = mark - 8;
-    const end = stored.readUInt32LE(this.mark);
+    // the program says where its compressed part ends; the words before "DEC00621" (in the first 16 KB) are its table
+    const mark = stored.subarray(0, 0x4000).indexOf(Buffer.from([0x21, 0x06, 0xc0, 0xde]));
+    this.mark = mark >= 8 ? mark - 8 : null;
+    const end = this.mark !== null ? stored.readUInt32LE(this.mark) : 0;
     this.program.data = end ? unpackBlz(stored.subarray(0, end - this.program.base)) : Buffer.from(stored);
     this.overlays = Array.from({ length: u32(0x54) / 32 }, (_, i) => {
       const o = u32(0x50) + i * 32, word = u32(o + 28);
@@ -77,7 +76,7 @@ class Cartridge {
     if (program.some(([address]) => address < base || address + 4 > base + whole.length)) throw new Error('That is not part of the program.');
     if (program.some(([address]) => address >= base + 0x4000)) {
       const data = Buffer.from(whole), rest = pad(data.length);
-      data.writeUInt32LE(0, this.mark);  // it no longer has to unpack itself
+      if (this.mark !== null) data.writeUInt32LE(0, this.mark);  // it no longer has to unpack itself
       for (const [address, value] of program) data.writeUInt32LE(value, address - base);
       changes.push([0x20, end], [0x2c, data.length]);
       tail.push(data, rest); end += data.length + rest.length;
