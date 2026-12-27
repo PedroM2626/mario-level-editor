@@ -61,4 +61,23 @@ async function playDs({ program, root, rom, volume = 100, overclock = 300 }) {
   return { pid, message: 'DeSmuME is opening your level. It uses your own keys: Config, Control Config shows them.' };
 }
 
-module.exports = { start, playN64, playDs };
+// sm64coopdx (native 60+ FPS PC port) with an isolated savepath and dynamically generated level-editor.lua mod.
+async function playCoop({ program, root, lua, volume = 100, resolution = '960x720' }) {
+  const mods = path.join(root, 'mods');
+  fs.mkdirSync(mods, { recursive: true });
+  fs.writeFileSync(path.join(mods, 'level-editor.lua'), lua);
+  const cfgFile = path.join(root, 'sm64config.txt');
+  const vol = Math.max(0, Math.min(127, Math.round((Number(volume) || 0) * 127 / 100)));
+  if (fs.existsSync(cfgFile)) {
+    let text = fs.readFileSync(cfgFile, 'utf8');
+    if (/^master_volume\s+/m.test(text)) text = text.replace(/^master_volume\s+\d+/m, `master_volume ${vol}`);
+    else text += `\nmaster_volume ${vol}\n`;
+    fs.writeFileSync(cfgFile, text);
+  }
+  const [w, h] = (/^(\d{3,4})x(\d{3,4})$/.exec(String(resolution)) || [, '960', '720']).slice(1);
+  const args = ['--savepath', root, '--windowed', '--width', w, '--height', h, '--skip-intro', '--hide-loading-screen', '--skip-update-check', '--no-discord', '--server', '7777', '--playercount', '1', '--disable-mods', '--enable-mod', 'level-editor.lua'];
+  const pid = await start(program, args, { name: 'sm64coopdx.exe', setting: 'sm64coopdx', wait: 2500 });
+  return { pid, message: 'sm64coopdx (60+ FPS PC port) is opening your level.' };
+}
+
+module.exports = { start, playN64, playDs, playCoop };

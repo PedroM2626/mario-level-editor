@@ -12,6 +12,7 @@ const { Own, standing, resized, columns, told } = require('../own');
 const sm64Own = require('../sm64-own');
 const pak = require('../pak');
 const dolphin = require('../dolphin');
+const { luaMod } = require('../sm64-coop');
 
 // --- Challenge modes & reproducible randomizer ---
 function fakeLib() {
@@ -259,4 +260,25 @@ test('dolphin: livesPatch finds and patches starting lives instruction', () => {
   assert.strictEqual(p[0].at, 0x8028f818);
   assert.strictEqual(p[0].value, 0x38a0000f);
   assert.strictEqual(dolphin.livesPatch(dol, 0).length, 0);
+});
+
+test('sm64-coop: generates valid Lua mod for sm64coopdx with warp, physics, lives, and retry', () => {
+  const fakeSm64 = {
+    known: s => s,
+    scene: () => ({ number: 9, index: 1 }),
+    placed: () => [{ id: 'bob-1|obj|0', position: [100, 200, 300] }],
+  };
+  const lua = luaMod(fakeSm64, {
+    name: 'Fast Bob-omb', base: 'bob-1',
+    edits: { 'bob-1|obj|0': { transform: { position: [150, 250, 350], rotation: [0, 90, 0], scale: [1, 1, 1] } } },
+    physics: { jump: { 0: 63 }, gravity: { 0: 2 }, runSpeed: { 0: 48 } },
+    lives: 10, retry: true,
+  }, { star: 2 });
+  assert.match(lua, /TARGET_LEVEL = 9/);
+  assert.match(lua, /TARGET_ACT = 2/);
+  assert.match(lua, /START_LIVES = 10/);
+  assert.match(lua, /RETRY_ON_GAMEOVER = true/);
+  assert.match(lua, /JUMP_SCALE = 1\.5000/);
+  assert.match(lua, /GRAV_SCALE = 0\.5000/);
+  assert.match(lua, /warp_to_level\(TARGET_LEVEL, TARGET_AREA, TARGET_ACT\)/);
 });

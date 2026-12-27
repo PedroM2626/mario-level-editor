@@ -12,9 +12,9 @@ main { flex: 1; min-height: 0; padding: 0 10px 10px; }
 #gx-character { width: 104px; }
 #gx-show-menu { padding: 10px 14px; }
 html[data-game="sunshine"] .gx-only, html:not([data-game="galaxy"]) .gx-galaxy, html:not([data-game="galaxy"], [data-game="sm64ds"]) .gx-who, html:not([data-game^="sm64"]) .gx-rom, html:not([data-game="sm64"]) .gx-sm64 { display: none !important; }
-/* Sunshine's own: painting, building, episodes, the budget, FLUDD */
-html:not([data-game="sunshine"]) :is(.world-tools, #world-episode-row, #world-part-row, #world-level-panel, #world-own-panel, #world-budget, #world-retexture, #world-obj-name-row,
-  #world-inspector-empty > .world-check, #world-inspector-empty > .world-field, #world-inspector-empty > .world-switch, [data-world-export]:not([data-world-export="mod"], [data-world-export="rom"], [data-world-export="project"]), .world-menu-import + .world-menu-import) { display: none !important; }
+/* Sunshine's own: painting, building, episodes, the budget, FLUDD (Select, Walk and Show ground types work in every game) */
+html:not([data-game="sunshine"]) :is([data-world-tool="paint"], [data-world-tool="build"], #world-episode-row, #world-part-row, #world-level-panel, #world-own-panel, #world-budget, #world-retexture, #world-obj-name-row,
+  #world-inspector-empty > .world-check, #world-inspector-empty > .world-field, [data-world-export]:not([data-world-export="mod"], [data-world-export="rom"], [data-world-export="project"]), .world-menu-import + .world-menu-import) { display: none !important; }
 #gx-properties h3 { margin: 12px 0 6px; font-size: 13px; }
 #gx-properties details { margin-top: 8px; }
 #gx-properties summary { cursor: pointer; color: #45656f; font-size: 12px; }

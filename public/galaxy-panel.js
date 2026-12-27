@@ -519,13 +519,18 @@
           numRow('Audio volume (%)', state.sunshine.volume, 0, 100, v => save(s => { s.sunshine.volume = v; }), 'Written to Dolphin.ini [DSP] Volume'),
           numRow('Default starting lives', state.lives.sunshine, 1, 99, v => save(s => { s.lives.sunshine = v; }))));
       } else if (activeTab === 'sm64') {
+        const eng = make('select', {}, new Option('sm64coopdx (60+ FPS native PC port)', 'coopdx'), new Option('Mupen64Plus (N64 ROM — full .glb/.obj & ROM edits)', 'mupen64plus'));
+        eng.value = state.sm64.engine || 'coopdx';
+        eng.addEventListener('change', () => save(s => { s.sm64.engine = eng.value; }));
         const res = make('select', {}, ...['640x480', '960x720', '1280x960', '1920x1440'].map(r => new Option(r, r)));
         res.value = state.sm64.resolution || '960x720';
         res.addEventListener('change', () => save(s => { s.sm64.resolution = res.value; }));
-        main.replaceChildren(make('section', {}, make('h3', { textContent: 'Super Mario 64 (Mupen64Plus)' }),
+        main.replaceChildren(make('section', {}, make('h3', { textContent: 'Super Mario 64 (sm64coopdx / Mupen64Plus)' }),
+          make('label', { className: 'gx-row' }, make('span', { textContent: 'Play engine' }), eng),
           make('label', { className: 'gx-row' }, make('span', { textContent: 'Window resolution' }), res),
-          numRow('Audio volume (%)', state.sm64.volume, 0, 100, v => save(s => { s.sm64.volume = v; }), 'Passed to Mupen64Plus Audio-SDL'),
-          numRow('Default starting lives', state.lives.sm64, 1, 99, v => save(s => { s.lives.sm64 = v; }))));
+          numRow('Audio volume (%)', state.sm64.volume, 0, 100, v => save(s => { s.sm64.volume = v; }), 'Passed to sm64coopdx / Mupen64Plus'),
+          numRow('Default starting lives', state.lives.sm64, 1, 99, v => save(s => { s.lives.sm64 = v; })),
+          make('p', { className: 'helper', textContent: 'sm64coopdx runs natively at 60+ FPS via Lua mod (warp, start, moved/removed objects, jump/gravity/run physics, lives & retry). Switch to Mupen64Plus for ROM-level edits, custom .glb/.obj models, or skybox/music/text patches.' })));
       } else if (activeTab === 'sm64ds') {
         main.replaceChildren(make('section', {}, make('h3', { textContent: 'Super Mario 64 DS (melonDS / DeSmuME)' }),
           numRow('ARM9 CPU Overclock (%)', state.sm64ds.overclock ?? 300, 100, 1000, v => save(s => { s.sm64ds.overclock = Math.round(v / 10) * 10; }), 'melonDS-mp CPUOverclock (100% = 67 MHz stock, 200% = 133 MHz DSi, 300% = 200 MHz for smooth 60 FPS)'),
