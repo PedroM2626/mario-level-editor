@@ -26,11 +26,26 @@ async function playN64({ program, root, rom, volume = 100, resolution = '960x720
   return { pid, message: 'Mupen64Plus is opening your level. On the keyboard: arrows walk, Shift jumps, Ctrl hits, Z crouches, Enter pauses, I J K L turn the camera.' };
 }
 
-// DeSmuME, which keeps saves next to its program: the level's cartridge has a name of its own, so no game of yours is touched.
+// melonDS or DeSmuME: the level's cartridge has a name of its own, so no game of yours is touched.
 async function playDs({ program, root, rom, volume = 100 }) {
-  const file = path.join(root, 'level-editor.nds');
+  const file = path.join(root, 'level-editor.nds'), melon = /melon/i.test(path.basename(String(program || '')));
   fs.mkdirSync(root, { recursive: true });
-  try { fs.writeFileSync(file, rom); } catch (error) { throw new Error(error.code === 'EBUSY' || error.code === 'EPERM' ? 'Close the DeSmuME that is playing a level first.' : error.message); }
+  try { fs.writeFileSync(file, rom); } catch (error) { throw new Error(error.code === 'EBUSY' || error.code === 'EPERM' ? `Close the ${melon ? 'melonDS' : 'DeSmuME'} that is playing a level first.` : error.message); }
+  if (melon) {
+    const toml = path.join(path.dirname(program), 'melonDS.toml');
+    if (fs.existsSync(toml)) {
+      let text = fs.readFileSync(toml, 'utf8');
+      text = text.replace(/(\[JIT\][\s\S]*?\bEnable\s*=\s*)false/, '$1true');
+      text = text.replace(/(\[3D\][\s\S]*?\bRenderer\s*=\s*)0/, '$11');
+      if (Number.isFinite(Number(volume))) {
+        const vol = Math.max(0, Math.min(256, Math.round(Number(volume) * 256 / 100)));
+        text = text.replace(/(\[Instance0\.Audio\][\s\S]*?\bVolume\s*=\s*)\d+/, `$1${vol}`);
+      }
+      fs.writeFileSync(toml, text);
+    }
+    const pid = await start(program, [file], { name: 'melonDS.exe', setting: 'melonds' });
+    return { pid, message: 'melonDS is opening your level (JIT + OpenGL enabled). Set controls in Config → Input and hotkeys.' };
+  }
   const ini = path.join(path.dirname(program), 'desmume.ini');
   if (fs.existsSync(ini) && Number.isFinite(Number(volume))) {
     const vol = Math.max(0, Math.min(100, Math.round(Number(volume))));

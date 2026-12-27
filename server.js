@@ -13,7 +13,7 @@ function settings() {
   const home = LOCAL, file = path.join(home, 'settings.json');
   let saved = {};
   try { saved = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (error) { if (error.code !== 'ENOENT') throw new Error(`${file}: ${error.message}`); }
-  return { home, port: 8765, launcher: path.join(LOCAL, 'sms-launcher-src'), galaxyFiles: '', galaxy2Files: '', library: path.join(home, 'library'), sunshineDisc: '', dolphin: '', dolphinFolder: path.join(process.env.APPDATA || home, 'Dolphin Emulator'), sm64Rom: '', sm64Source: '', mupen64plus: '', sm64dsRom: '', desmume: '', nebulaSource: path.join(LOCAL, 'nebula-release-src'),
+  return { home, port: 8765, launcher: path.join(LOCAL, 'sms-launcher-src'), galaxyFiles: '', galaxy2Files: '', library: path.join(home, 'library'), sunshineDisc: '', dolphin: '', dolphinFolder: path.join(process.env.APPDATA || home, 'Dolphin Emulator'), sm64Rom: '', sm64Source: '', mupen64plus: '', sm64dsRom: '', melonds: '', desmume: '', nebulaSource: path.join(LOCAL, 'nebula-release-src'),
     nebulaInstall: path.join(LOCAL, 'nebula-portable/versions/2.0.0'), nebulaPak: path.join(LOCAL, 'nebula-portable/content/game.pak'), ...saved };
 }
 
@@ -142,7 +142,7 @@ function createApp(config) {
       const prefs = loadPrefs();
       if (g === 'sunshine') return dolphin.play({ dolphin: config.dolphin, owner: config.dolphinFolder, root: path.join(config.home, 'play-sunshine'), fps60: prefs.sunshine.fps60, volume: prefs.sunshine.volume, ...lib(g).playable(worked(g, input)) });
       if (g === 'sm64' || g === 'sm64ds') {
-        const program = g === 'sm64' ? config.mupen64plus : config.desmume, rom = lib(g).build(worked(g, input), { play: { star: scenario, character } });
+        const program = g === 'sm64' ? config.mupen64plus : (config.melonds && fs.existsSync(config.melonds) ? config.melonds : config.desmume), rom = lib(g).build(worked(g, input), { play: { star: scenario, character } });
         const opts = g === 'sm64' ? { volume: prefs.sm64.volume, resolution: prefs.sm64.resolution } : { volume: prefs.sm64ds.volume };
         return emulator[g === 'sm64' ? 'playN64' : 'playDs']({ program, root: path.join(config.home, `play-${g}`), rom, ...opts });
       }
