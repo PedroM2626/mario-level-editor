@@ -164,6 +164,7 @@ cartridges, no game files).
 
 - [smg-rl](https://github.com/PedroM2626/smg-rl): agents that learn to play Super Mario Galaxy. The editor began there.
 - [mario64ds-rl](https://github.com/PedroM2626/mario64ds-rl): agents that learn to play Super Mario 64 DS.
+- [orbit-rl-lab](https://github.com/PedroM2626/orbit-rl-lab): a simulator for training agents on 3D Mario courses. Its **Join stages** puts stages saved here, from any of the five games, into one course.
 
 ## License
 
