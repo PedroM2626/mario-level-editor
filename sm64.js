@@ -247,6 +247,7 @@ class Sm64 {
     const own = level.mario?.area === index, safe = objects.filter(o => { const y = floorUnder(ground, o.transform.position); return y !== null && o.transform.position[1] - y < 1500; }), warp = own ? null : safe.find(o => /Warp/.test(o.type)) || safe[0];
     const start = own ? { position: level.mario.position, rotation: [0, level.mario.yaw, 0] } : { position: warp?.transform.position || broadest(ground), rotation: warp?.transform.rotation || [0, 0, 0] };
     objects.unshift({ id: `${name}|start|0`, type: 'Mario', variant: '', name: '', label: "Mario's start", category: 'markers', key: 'start', transform: { ...start, scale: [1, 1, 1] }, model: `model|${name}|1|0`, note: 'Where Play puts Mario. Coming in from the castle, the game uses the course\'s warps.', stars: 0xff, zone: 0 });
+    for (const t of this.tracks().filter(x => x.scene === name)) t.points.forEach((p, i) => objects.push({ id: `${name}|trkpt|${t.number}|${i}`, type: 'TrackPoint', variant: `Track ${t.number + 1}`, name: '', label: `Track ${t.number + 1} · point ${i + 1}`, category: 'markers', key: `trkpt:${t.number}`, transform: { position: [...p], rotation: [0, 0, 0], scale: [1, 1, 1] }, model: null, note: 'A point on a moving platform\'s track: drag it in 3D to reshape the path.', stars: 0xff, zone: 0 }));
     const acts = LEVELS[level.number][2] === 'course' ? 6 : 0;
     return { game: this.game, scene: name, label: this.label(name), objects, stageModels: [`stage|${name}`], mario: `model|${name}|1|0`, sky: '#6b8fd6', start,
       collision: { position: Float32Array.from(ground.position), codes: Uint32Array.from(ground.codes), ground: null }, zones: [{ name, place: null, layer: null }], scenarios: Array.from({ length: acts }, (_, i) => ({ number: i + 1, name: '' })) };
@@ -385,7 +386,7 @@ class Sm64 {
 
   // --- Properties ---
   properties(id) {
-    if (String(id).includes('|start|')) return { columns: [] };
+    if (/\|(start|trkpt)\|/.test(String(id))) return { columns: [] };
     if (String(id).startsWith('own|')) return { path: id, columns: own.columns() };
     const item = this.item(id), columns = [];
     const add = (name, value, max, label, fixed = false) => columns.push({ name, type: 'int', min: 0, max, value, label, fixed });
@@ -476,6 +477,7 @@ class Sm64 {
   trackOf(item) { return this.behaviour(item.behaviour) === 'bhvPlatformOnTrack' ? this.tracks()[item.param >>> 16 & 15] : null; }
   movement(id) {
     if (/^own\||\|start\|/.test(id)) return { fields: [], notes: [] };
+    if (String(id).includes('|trkpt|')) return { fields: [], notes: ['Drag this point in 3D to reshape the platform\'s track.'] };
     const track = this.trackOf(this.item(id));
     return { fields: track ? [{ label: 'Direction', ids: [track.id], column: '@direction', type: 'choice', values: [1], options: [[1, 'As made'], [-1, 'The other way']] }] : [], notes: track ? ['The points of its track are under Tables. The pace of all moving ground is under Player\'s physics.'] : [] };
   }
@@ -486,11 +488,21 @@ class Sm64 {
     const name = this.known(project.base), { level, area, number, index } = this.scene(name);
     const code = Buffer.from(this.segment(level.files.get(0x0e))), find = this.find(level), items = new Map(this.placed(name).map(o => [o.id, o])), changed = new Map();
     const copy = address => { const seg = address >>> 24; if (!changed.has(seg)) changed.set(seg, Buffer.from(this.segment(level.files.get(seg)))); return changed.get(seg); };
-    const terrain = this.terrain(level, area.terrain.address), gone = [], turned_ = new Set();
+    const terrain = this.terrain(level, area.terrain.address), gone = [], turned_ = new Set(), moved = new Map();
     let start = null;
     for (const [id, edit] of Object.entries(project.edits || {})) {
       if (id === `${name}|start|0`) { if (edit.removed) throw new Error("Mario's start cannot be removed."); start = edit.transform; continue; }
       if (id.startsWith(`${name}|track|`)) { if (edit.values?.['@direction'] === -1) turned_.add(Number(id.split('|')[2])); continue; }
+      if (id.startsWith(`${name}|trkpt|`)) {
+        if (edit.removed) throw new Error('A track point cannot be removed.');
+        if (edit.transform) {
+          const [, , nStr, idxStr] = id.split('|'), n = Number(nStr), idx = Number(idxStr), track = this.tracks()[n];
+          if (!track || track.scene !== name || !track.points[idx]) throw new Error(`${id} is not part of ${name}.`);
+          if (!moved.has(n)) moved.set(n, track.points.map(p => [...p]));
+          moved.get(n)[idx] = edit.transform.position.map(v => s16(v, `Track ${n + 1} · point ${idx + 1}`));
+        }
+        continue;
+      }
       const item = items.get(id);
       if (!item) throw new Error(`${id} is not part of ${name}.`);
       const what = this.title(item), t = edit.transform || item, { param, acts } = this.settled(item, edit.values);
@@ -583,7 +595,7 @@ class Sm64 {
     }
 
     // tables: numbers of the course's script, points of tracks, and the texts every course shares
-    const said = new Map(), moved = new Map();
+    const said = new Map();
     for (const { path, table, row, name: column, value } of changesOf(project.tables, path => this.gameTable(path))) {
       const [where, what] = path.split('/'), { at } = table.rows[row];
       if (where === 'texts') { said.set(at, texts.writeLetters(texts.N64, value)); continue; }

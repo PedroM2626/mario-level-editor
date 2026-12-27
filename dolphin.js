@@ -58,15 +58,32 @@ ${patch.map(p => `<memory offset="0x${word(p.at)}" value="${word(p.value)}" orig
 
 const ini = groups => Object.entries(groups).map(([name, values]) => `[${name}]\n${Object.entries(values).map(([k, v]) => `${k} = ${v}`).join('\n')}\n`).join('\n');
 
+// 60 FPS Gecko codes (adjusting both VI pacing and delta-time so game speed stays normal).
+const GECKO_60FPS = {
+  GMSE01: ['044167B8 3F800000', '042FCB24 60000000', '04414904 3CA3D70A', 'C20066EC 00000002', 'C2C28028 EC2105B2', 'FEC00890 00000000'],
+  GMSP01: ['0440DD10 3F800000', '042F4CB4 60000000', '0440BE54 3CA3D70A', 'C20066EC 00000002', 'C2C28028 EC2105B2', 'FEC00890 00000000'],
+};
+
 // The emulator's own folder: the player's buttons and picture settings are copied once, the rest is ours.
-function profile(folder, owner) {
+function profile(folder, owner, gameId) {
   const config = path.join(folder, 'Config');
   fs.mkdirSync(config, { recursive: true });
   for (const name of ['GCPadNew.ini', 'GFX.ini', 'Hotkeys.ini']) if (!fs.existsSync(path.join(config, name)) && owner && fs.existsSync(path.join(owner, 'Config', name))) fs.copyFileSync(path.join(owner, 'Config', name), path.join(config, name));
   const main = path.join(config, 'Dolphin.ini');
   if (!fs.existsSync(main)) fs.writeFileSync(main, ini({
     Interface: { ConfirmStop: 'False', UsePanicHandlers: 'True' }, Display: { RenderToMain: 'False', RenderWindowWidth: 1280, RenderWindowHeight: 960 },
-    Core: { SkipIPL: 'True', SIDevice0: 6, SlotA: 8, SlotB: 255, EnableCheats: 'False' }, Analytics: { Enabled: 'False', PermissionAsked: 'True' }, AutoUpdate: { UpdateTrack: '' } }));
+    Core: { SkipIPL: 'True', SIDevice0: 6, SlotA: 8, SlotB: 255, EnableCheats: 'True', PAL60: 'True' }, Analytics: { Enabled: 'False', PermissionAsked: 'True' }, AutoUpdate: { UpdateTrack: '' } }));
+  else {
+    let text = fs.readFileSync(main, 'utf8').replace(/^EnableCheats\s*=\s*False\b/m, 'EnableCheats = True');
+    if (!/^PAL60\s*=/m.test(text) && /^\[Core\]/m.test(text)) text = text.replace(/^\[Core\]/m, '[Core]\nPAL60 = True');
+    fs.writeFileSync(main, text);
+  }
+  const code = GECKO_60FPS[gameId];
+  if (code) {
+    const games = path.join(folder, 'GameSettings');
+    fs.mkdirSync(games, { recursive: true });
+    fs.writeFileSync(path.join(games, `${gameId}.ini`), `[Gecko]\n$60FPS\n${code.join('\n')}\n\n[Gecko_Enabled]\n$60FPS\n`);
+  }
 }
 
 // Writes what Dolphin opens and returns its path. `dol`: the disc's program; `data`: the edited scene archive.
@@ -85,7 +102,7 @@ function write({ disc, gameId, scene, area, episode, data, dol, root }) {
 async function play({ dolphin, owner, root, ...level }) {
   if (!dolphin || !fs.existsSync(dolphin)) throw new Error('Set dolphin in .local/settings.json to your Dolphin.exe.');
   const start = write({ root, ...level }), user = path.join(root, 'user');
-  profile(user, owner);
+  profile(user, owner, level.gameId);
   const game = spawn(dolphin, ['--batch', '--user', user, '--exec', start], { cwd: root, detached: true, stdio: 'ignore' });
   let failed = null;
   game.on('error', error => { failed = error; });
@@ -96,4 +113,4 @@ async function play({ dolphin, owner, root, ...level }) {
   return { pid: game.pid, message: 'Dolphin is opening your level: it comes after the logos.' };
 }
 
-module.exports = { play, write, startPatch, patchFile, sections };
+module.exports = { play, write, startPatch, patchFile, sections, profile, GECKO_60FPS };

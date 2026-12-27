@@ -11,6 +11,7 @@ const sunshineCode = require('../sunshine-code');
 const { Own, standing, resized, columns, told } = require('../own');
 const sm64Own = require('../sm64-own');
 const pak = require('../pak');
+const dolphin = require('../dolphin');
 
 // --- Challenge modes & reproducible randomizer ---
 function fakeLib() {
@@ -217,4 +218,24 @@ test('pak: readPak reads single files from a Nebula store', t => {
   const found = pak.readPak(at, ['UsEnglish/message.bmg', 'missing.bin']);
   assert.strictEqual(found.get('UsEnglish/message.bmg').toString(), 'hello-galaxy');
   assert.strictEqual(found.has('missing.bin'), false);
+});
+
+// --- Dolphin 60 FPS profile ---
+test('dolphin: profile enables cheats, PAL60, and writes verified 60 FPS Gecko code', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dolphin-60-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  dolphin.profile(dir, null, 'GMSP01');
+  const ini = fs.readFileSync(path.join(dir, 'Config', 'Dolphin.ini'), 'utf8');
+  assert.match(ini, /EnableCheats = True/);
+  assert.match(ini, /PAL60 = True/);
+  const gecko = fs.readFileSync(path.join(dir, 'GameSettings', 'GMSP01.ini'), 'utf8');
+  assert.match(gecko, /\$60FPS/);
+  assert.match(gecko, /0440DD10 3F800000/);
+  // Existing profile with EnableCheats = False is upgraded
+  fs.writeFileSync(path.join(dir, 'Config', 'Dolphin.ini'), '[Core]\nEnableCheats = False\n');
+  dolphin.profile(dir, null, 'GMSE01');
+  const upgraded = fs.readFileSync(path.join(dir, 'Config', 'Dolphin.ini'), 'utf8');
+  assert.match(upgraded, /EnableCheats = True/);
+  assert.match(upgraded, /PAL60 = True/);
+  assert.match(fs.readFileSync(path.join(dir, 'GameSettings', 'GMSE01.ini'), 'utf8'), /044167B8 3F800000/);
 });

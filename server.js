@@ -142,6 +142,7 @@ function createApp(config) {
       if (request.method !== 'GET') return send(405, 'text/plain', 'No.');
       if (url === '/') return send(200, 'text/html; charset=utf-8', page(config.launcher));
       if (url === '/src/world-editor.js') return send(200, TYPES['.js'], editorScript(fs.readFileSync(path.join(config.launcher, 'src/world-editor.js'), 'utf8')));
+      if (url === '/src/world-gizmo.js') return send(200, TYPES['.js'], fs.readFileSync(path.join(__dirname, 'public/world-gizmo.js')));
       const file = asset(url);
       return file ? send(200, TYPES[path.extname(file)] || 'application/octet-stream', fs.readFileSync(file)) : send(404, 'text/plain', 'Not found.');
     } catch (error) { console.error(error); if (!response.headersSent) send(500, 'text/plain; charset=utf-8', error.message || String(error)); }

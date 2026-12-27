@@ -61,7 +61,7 @@ catalog. They are played by Galaxy 1's engine: on Export and Play the stage is w
 
 ## Super Mario Sunshine
 
-Play opens the stage in Dolphin: your disc, with the edited stage in place of its own and a start that goes straight to
+Play opens the stage in Dolphin at **60 FPS** (via verified Gecko 60 FPS codes for both `GMSE01` and `GMSP01` with `PAL60 = True`, keeping normal game speed): your disc, with the edited stage in place of its own and a start that goes straight to
 it, after the logos. The disc is not changed, and Dolphin runs with a folder of its own (your buttons and picture settings
 are copied to it once), so your saves and settings are not touched.
 
@@ -79,7 +79,7 @@ under Star, in Mupen64Plus with a folder and saves of its own. Export > Whole RO
 - **Physics and speeds**: patches Mario's jump, gravity, and running speed, plus a MIPS pace routine for moving ground
   (`groundPace`, including platform carry and slow-motion collision) and enemies (`enemyPace`).
 - **Tables & movement**: edits stage music, warps (doors, pipes, paintings, exits), instant warps (shifts), entry
-  greetings, moving-platform track points (and `@direction` reversal), and shared game texts (signs, course names, star names).
+  greetings, moving-platform track points (draggable directly in 3D as well as in Tables, plus `@direction` reversal), and shared game texts (signs, course names, star names).
 - **Custom models & collision**: **Add .glb/.obj** imports custom models into the course as F3D display lists with
   32×32 textures and optional solid collision geometry (usual, slippery, burning, or non-slippery ground), packed
   automatically into exported `.json` project files.
@@ -96,8 +96,8 @@ with Mario, Luigi, Wario or Yoshi, as chosen under Play as.
 
 - **Physics and speeds**: patches player jump, gravity, and run speed, plus an ARM pace routine for moving ground
   (`groundPace`) and enemies (`enemyPace`).
-- **Tables**: edits stage music, doors, warps, warp destinations, exits (ways out), cameras (views), paths and path
-  points, and game texts (`msg_data_nes.bin`).
+- **Tables & 3D places**: edits stage music and game texts (`msg_data_nes.bin`) in Tables; doors, warps, warp destinations, exits (ways out), views, and path points appear directly in the 3D view and can be moved there.
+- **Framerate**: Super Mario 64 DS runs at its native 30 FPS in DeSmuME (its physics and animation ticks are hardcoded to 30 FPS; unlocking framerate without a full binary `.xdelta` patch doubles game speed).
 - An object needs its code loaded in the stage; the Object library says in which stages that is.
 - Objects only hold the way they face. Simple ones (coins, trees and such) not even that.
 - A stage has room for a certain number of new objects. Tall, Tall Mountain and the last fight with Bowser have none left:
@@ -188,7 +188,8 @@ mods folder; one that has code must be allowed on Nebula's Mods page.
 ## How it fits together
 
 `server.js` answers the calls the screen makes (`window.sms.world*` in the launcher, `public/shim.js` here) from
-`galaxy.js`, `sunshine.js`, `sm64.js` or `sm64ds.js`. `page.js` takes the launcher's page and makes named changes to its
+`galaxy.js`, `sunshine.js`, `sm64.js` or `sm64ds.js`, and serves `public/world-gizmo.js` (adding X/Y/Z 3-axis rotation
+rings to the 3D gizmo). `page.js` takes the launcher's page and makes named changes to its
 script as it is served; a launcher update that changes one of those lines stops with that line's text. `formats.js`
 reads BCSV tables and KCL collision. `facts.js` learns names from the Nebula source and install into a local cache.
 `challenge.js` and `public/challenge-panel.js` implement stage-wide modes, the deterministic randomizer, and `MLC1-…`
