@@ -62,7 +62,11 @@ test('DS: a cartridge is read, and written with changes', () => {
   assert.deepStrictEqual([made.overlay(0).toString(), made.overlays[0].bss, made.file('data/a.txt').toString(), made.program.data.readUInt32LE(0x200)], ['a longer overlay than before', 0, 'hello', 0x1234]);
   assert.strictEqual(rom.length, 0x40000);
   assert.strictEqual(crc16(rom.subarray(0, 0x15e)), rom.readUInt16LE(0x15e));
-  assert.throws(() => old.write({ program: [[0x2009000, 0]] }), /compressed/);
+  // writing past the first 16 KB unpacks the whole program after the cartridge, and files can be replaced too
+  const unpacked = new Cartridge(old.write({ program: [[0x2008100, 0xdeadbeef]], files: new Map([['data/a.txt', Buffer.from('world!')]]) }));
+  assert.strictEqual(unpacked.program.data.readUInt32LE(0x4100), 0xdeadbeef);
+  assert.strictEqual(unpacked.file('data/a.txt').toString(), 'world!');
+  assert.throws(() => old.write({ program: [[0x2009000, 0]] }), /not part of the program/);
 });
 
 test('DS: textures', () => {

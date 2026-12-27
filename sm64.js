@@ -5,9 +5,10 @@ const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const { Mesh, unpackMio0, packMio0, checksum, drawList } = require('./n64');
 const { place, same, join } = require('./mesh');
 const { matrix, angles, product } = require('./formats');
+const program = require('./sm64-code'), piece = require('./sm64-own'), own = require('./own'), texts = require('./texts'), { changesOf, int } = require('./tables');
 
 const ROM = '9bef1128717f958171a4afac3ed78ee2bb4e86ce';
-const AT = { table: 0x2abca0, tableEnd: 0x2ac6b0, behaviours: 0x219e00, behavioursEnd: 0x21f4c0, macros: 0xec7e0, macroCount: 366, specials: 0xed350, common: 0x108a40, first: 0x108a1c, boot: 0x108a20, acts: 0x2a6240, saved: 0x34e44, moves: 0x4ec000, standing: 0xc5, wings: 0x0401ca00 };
+const AT = { wordsFrom: [0x3ac0, 0x3acc], wordsTo: [0x3ac4, 0x3ac8], table: 0x2abca0, tableEnd: 0x2ac6b0, behaviours: 0x219e00, behavioursEnd: 0x21f4c0, macros: 0xec7e0, macroCount: 366, specials: 0xed350, common: 0x108a40, first: 0x108a1c, boot: 0x108a20, acts: 0x2a6240, saved: 0x34e44, moves: 0x4ec000, standing: 0xc5, wings: 0x0401ca00 };
 // number: [id, name, group]
 const LEVELS = {
   9: ['bob', 'Bob-omb Battlefield', 'course'], 24: ['wf', "Whomp's Fortress", 'course'], 12: ['jrb', 'Jolly Roger Bay', 'course'], 5: ['ccm', 'Cool, Cool Mountain', 'course'], 4: ['bbh', "Big Boo's Haunt", 'course'],
@@ -20,6 +21,9 @@ const LEVELS = {
 };
 const WORLDS = [['course', 'Courses'], ['bowser', 'Bowser'], ['secret', 'Secret courses'], ['castle', 'The castle']];
 const CATEGORIES = [['items', 'Coins, stars & items'], ['enemies', 'Enemies'], ['bosses', 'Bosses'], ['npcs', 'Characters'], ['interactive', 'Platforms & switches'], ['decorations', 'Scenery'], ['effects', 'Sounds & effects'], ['markers', 'Warps & starts']].map(([id, label]) => ({ id, label }));
+// the tracks of moving platforms, by the number an object names: the course each is in and its address there
+const TRACKS = [['rr-1', 0x0702ea80], ['rr-1', 0x0702eb04], ['ccm-1', 0x0701669c], ['bitfs-1', 0x070159ac], ['hmc-1', 0x0702b86c], ['lll-2', 0x070284dc], ['lll-2', 0x070285d0], ['rr-1', 0x0702ebe0], ['rr-1', 0x0702ed24]];
+const SONGS = ['', 'Star collected', 'Title', "Bob-omb Battlefield", 'Inside the castle', 'Dire, Dire Docks', 'Lethal Lava Land', "Bowser's fight", "Snowman's Land", 'Slide', "Big Boo's Haunt", 'Piranha Plant\'s lullaby', 'Hazy Maze Cave', 'Star select', 'Wing cap', 'Metal cap', "Bowser's message", "Bowser's road", 'High score', 'Merry-go-round', 'Race fanfare', 'Star appears', 'Boss', 'Key collected', 'Endless stairs', 'Final Bowser', 'Credits', 'Puzzle solved', "Toad's message", "Peach's message", 'Opening', 'Victory', 'Ending', 'File select', "Lakitu's message"];
 const COMMON = new Set([2, 3, 4, 0x13, 0x15, 0x16, 0x17]);  // what every course has loaded
 const FORCE = new Set([0x0e, 0x24, 0x25, 0x27, 0x2c, 0x2d]);  // ground with one more number to a triangle
 
@@ -59,7 +63,8 @@ function broadest(ground) {
 }
 
 class Sm64 {
-  constructor({ rom, source }) {
+  constructor({ rom, source, own }) {
+    this.own = own;
     this.rom = fs.readFileSync(rom);
     if (crypto.createHash('sha1').update(this.rom).digest('hex') !== ROM) throw new Error('sm64Rom must be the American Super Mario 64, in .z64 order.');
     this.segments = new Map(); this.levels_ = new Map(); this.game = 'sm64';
@@ -111,11 +116,15 @@ class Sm64 {
         if (op === 0x06 && depth < 6 && (data[at + 4] === 0x0e || data[at + 4] === 0x15)) run(data[at + 4], u32(4) & 0xffffff, depth + 1);
         else if (op === 0x17 || op === 0x18 || op === 0x1a) out.files.set(data[at + 3], { start: u32(4), end: u32(8), packed: op !== 0x17, at: seg === 0x0e ? at : null });
         else if (op === 0x21 || op === 0x22) out.models.set(data[at + 3], { address: u32(4), list: op === 0x21 ? data[at + 2] >> 4 : -1 });
-        else if (op === 0x1f) area = out.areas[data[at + 2]] = { geo: u32(4), objects: [], terrain: null, macros: null };
+        else if (op === 0x1f) area = out.areas[data[at + 2]] = { geo: u32(4), objects: [], terrain: null, macros: null, warps: [], shifts: [], songs: [], greetings: [] };
         else if (op === 0x20) area = null;
         else if (op === 0x24 && area && seg === 0x0e) area.objects.push(at);
         else if (op === 0x2e && area) area.terrain = { at, address: u32(4) };
         else if (op === 0x39 && area) area.macros = u32(4);
+        else if ((op === 0x26 || op === 0x27) && area && seg === 0x0e) area.warps.push(at);
+        else if (op === 0x28 && area && seg === 0x0e) area.shifts.push(at);
+        else if (op === 0x36 && area && seg === 0x0e) area.songs.push(at);
+        else if (op === 0x30 && area && seg === 0x0e) area.greetings.push(at);
         else if (op === 0x2b) out.mario = { at, area: data[at + 2], yaw: data.readInt16BE(at + 4), position: [6, 8, 10].map(k => data.readInt16BE(at + k)) };
         at += size;
       }
@@ -156,7 +165,10 @@ class Sm64 {
 
   // The collision of an area: triangles, the objects written among them, and the water.
   terrain(level, address) {
-    const { data, at: start } = this.find(level)(address), out = { start, position: [], codes: [], specials: [], water: [], end: start, countAt: null };
+    return this.terrainIn(...Object.values(this.find(level)(address)));
+  }
+  terrainIn(data, start) {
+    const out = { start, position: [], codes: [], specials: [], water: [], end: start, countAt: null };
     let at = start, verts = [];
     const next = () => { const v = data.readInt16BE(at); at += 2; return v; };
     for (let n = 0; n < 4000; n++) {
@@ -314,7 +326,7 @@ class Sm64 {
     }
   }
   model(ref) {
-    const [kind, name, model, behaviour] = String(ref).split('|'), { level, area } = this.scene(name), mesh = new Mesh(), find = this.find(level);
+    const [kind, name, model, behaviour] = String(ref).split('|'), { level, area } = kind === 'own' ? { level: {} } : this.scene(name), mesh = new Mesh(), find = this.find(level);
     if (kind === 'stage') {
       this.draw(mesh, find, area.geo, { whole: true });
       for (const w of this.terrain(level, area.terrain.address).water) if (w.id < 50 && w.y > -11000) {
@@ -325,7 +337,8 @@ class Sm64 {
       const entry = level.models.get(Number(model));
       if (!entry) throw new Error('That model is not in this course.');
       if (entry.list >= 0) drawList(mesh, find, entry.address, same(), entry.list); else this.draw(mesh, find, entry.address, { pose: this.pose(level, Number(behaviour), Number(model)) });
-    } else throw new Error('That model is not in the game.');
+    } else if (kind === 'own') own.draw(mesh, this.own.triangles(name));
+    else throw new Error('That model is not in the game.');
     const built = mesh.build();
     return built.meshes.length ? built : null;
   }
@@ -373,12 +386,25 @@ class Sm64 {
   // --- Properties ---
   properties(id) {
     if (String(id).includes('|start|')) return { columns: [] };
+    if (String(id).startsWith('own|')) return { path: id, columns: own.columns() };
     const item = this.item(id), columns = [];
     const add = (name, value, max, label, fixed = false) => columns.push({ name, type: 'int', min: 0, max, value, label, fixed });
     [1, 2, 3, 4].forEach(n => add(`Obj_arg${n - 1}`, item.param >>> (32 - n * 8) & 255, 255, `Parameter ${n}`, item.kind === 'mac' ? n === 1 || n === 4 || n === 2 && Boolean(item.own) : item.kind === 'spc' ? !item.hasParam || n > 2 : false));
     if (item.kind === 'obj') for (let n = 1; n <= 6; n++) add(`Obj_arg_star${n}`, item.acts === 0x1f ? 1 : item.acts >> n - 1 & 1, 1, `There for star ${n}`);
     return { path: id, columns };
   }
+  // The program's numbers, of the player and of the pace of things; they hold in every course of the cartridge.
+  physics() { return program.fields(); }
+  // What a mode or the randomizer can work on (see challenge.js). An object's size is not kept anywhere.
+  get sizes() { return false; }
+  knobs(project) {
+    const fields = new Map(program.fields().map(f => [f.name, f]));
+    return Object.entries(program.GROUPS).flatMap(([kind, names]) => names.map(name => { const f = fields.get(name); return { at: { physics: name, index: 0 }, column: name, kind, value: project.physics?.[name]?.[0] ?? f.values[0], min: f.min, max: f.max, name: f.label, what: 'value', like: `player|${kind}` }; })).concat(this.tracks().filter(t => t.scene === project.base).map(t => ({ at: { edit: t.id }, column: '@direction', kind: 'direction', value: project.edits?.[t.id]?.values?.['@direction'] ?? 1, name: `Platform on track ${t.number + 1}`, what: 'direction', like: t.id })));
+  }
+  sceneOf(id) { return String(id).split('|')[0]; }
+  // Not free: what another object or a star waits for, and what is made by a parameter's number.
+  free(o) { return !/Chomp|Spawner|Manager|Group|Triplet|Formation|Hidden|Trigger/i.test(o.type || ''); }
+
   // Parameters and stars of an object with a project's changes on them.
   settled(item, values = {}) {
     let { param, acts } = item;
@@ -407,8 +433,51 @@ class Sm64 {
       return out;
     };
     const records = list(name).map(o => { const edit = project.edits?.[o.id]; return { ...about(o), ...edit && { to: edit.removed ? null : to(o, edit.transform || o, edit.values) } }; });
+    if ((project.added || []).some(a => String(a.source.id).startsWith('own|'))) throw new Error('A model of your own cannot go to the lab: only the game\'s own objects can.');
     const added = (project.added || []).map(add => { const item = list(add.source.id.split('|')[0]).find(o => o.id === add.source.id); return { like: about(item), to: to(item, add.transform, add.values) }; });
     return { level: LEVELS[number][0], area: index, start: start ? { position: start.position.map(Math.round), yaw: toZxy(start.rotation)[1] } : null, records, added };
+  }
+
+  // --- Tables: music, doors and exits, platforms' tracks, and texts ---
+  get words() { return this.words_ ||= this.segment({ start: AT.common, packed: true }); }
+  tableList(scene) {
+    const { area } = this.scene(scene), group = this.label(scene), one = (path, label) => ({ group, path: `${scene}/${path}`, label });
+    return [...area.songs.length ? [one('music', 'Music')] : [], ...area.warps.length ? [one('warps', 'Doors, pipes and exits: where each leads')] : [], ...area.shifts.length ? [one('shifts', 'Ground that moves Mario elsewhere')] : [], ...area.greetings.length ? [one('greetings', 'What is said on the way in')] : [],
+      ...this.tracks().filter(t => t.scene === scene).map(t => one(`track${t.number}`, `Track of a platform (${t.number + 1})`)),
+      ...[['signs', 'Signs and conversations'], ['courses', 'Names of the courses'], ['stars', 'Names of the stars']].map(([path, label]) => ({ group: 'Whole game', path: `texts/${path}`, label }))];
+  }
+  gameTable(path) {
+    const [scene, name] = String(path).split('/'), done = (columns, rows, more) => ({ path, key: ['#'], columns, rows, ...more });
+    if (scene === 'texts') return done([{ name: 'text', type: 'text', long: true }], this.lines(name).map(l => ({ text: l.text, at: l.at })));
+    const { level, area } = this.scene(scene), code = this.segment(level.files.get(0x0e)), levels = Object.entries(LEVELS).map(([n, l]) => [Number(n), l[1]]);
+    if (name === 'music') return done([int('song', 0, 255, { options: SONGS.map((s, i) => [i, s]).filter(([, s]) => s) }), int('echo', 0, 255)], area.songs.map(at => ({ at, song: code.readUInt16BE(at + 4) & 0x7f, echo: code.readUInt16BE(at + 2) })));
+    if (name === 'warps') return done([int('number', 0, 255, { fixed: true }), { name: 'kind', type: 'text', fixed: true }, int('leads to', 0, 255, { options: levels }), int('area', 0, 7), int('arrives at number', 0, 255)],
+      area.warps.map(at => ({ at, number: code[at + 2], kind: code[at] === 0x27 ? 'Painting' : code[at + 2] === 0xf0 ? 'After a star' : code[at + 2] === 0xf1 ? 'After losing' : code[at + 2] === 0xf3 ? 'After a fall' : 'Door, pipe or hole', 'leads to': code[at + 3] & 127, area: code[at + 4], 'arrives at number': code[at + 5] })));
+    if (name === 'shifts') return done([int('number', 0, 255, { fixed: true }), int('area', 0, 7), ...['x', 'y', 'z'].map(a => int(a, -32768, 32767))], area.shifts.map(at => ({ at, number: code[at + 2], area: code[at + 3], x: code.readInt16BE(at + 4), y: code.readInt16BE(at + 6), z: code.readInt16BE(at + 8) })));
+    if (name === 'greetings') return done([int('sign', 0, 169)], area.greetings.map(at => ({ at, sign: code[at + 3] })));
+    const track = this.tracks().find(t => `track${t.number}` === name && t.scene === scene);
+    if (!track) throw new Error('That table is not in the game.');
+    return done(['x', 'y', 'z'].map(a => int(a, -32768, 32767)), track.points.map((p, i) => ({ at: track.at + i * 8, x: p[0], y: p[1], z: p[2] })), { track });
+  }
+  // The texts of one kind in the common part: { text, at: where the address of its letters is }.
+  lines(kind) {
+    const data = this.words, inside = at => at + 4 <= data.length && data[at] === 2 ? data.readUInt32BE(at) & 0xffffff : null, [from, count, more] = { signs: [0x10a68, 170, 12], courses: [0x10f68, 26, 0], stars: [0x1192c, 97, 0] }[kind] || [];
+    if (from === undefined) throw new Error('That table is not in the game.');
+    return Array.from({ length: count }, (_, i) => { const at = more ? inside(from + i * 4) + more : from + i * 4, letters = inside(at); return { at, text: letters === null ? '' : texts.readLetters(texts.N64, data, letters) }; });
+  }
+  // The tracks of the platforms that follow one: lists of points in their courses' own files, by the number a platform names.
+  tracks() {
+    return this.tracks_ ||= TRACKS.map(([scene, address], number) => {
+      const found = this.find(this.scene(scene).level)(address), points = [];
+      for (let at = found.at; at + 8 <= found.data.length && found.data.readInt16BE(at) === points.length; at += 8) points.push([2, 4, 6].map(k => found.data.readInt16BE(at + k)));
+      return { number, scene, id: `${scene}|track|${number}`, address, at: found.at, points };
+    });
+  }
+  trackOf(item) { return this.behaviour(item.behaviour) === 'bhvPlatformOnTrack' ? this.tracks()[item.param >>> 16 & 15] : null; }
+  movement(id) {
+    if (/^own\||\|start\|/.test(id)) return { fields: [], notes: [] };
+    const track = this.trackOf(this.item(id));
+    return { fields: track ? [{ label: 'Direction', ids: [track.id], column: '@direction', type: 'choice', values: [1], options: [[1, 'As made'], [-1, 'The other way']] }] : [], notes: track ? ['The points of its track are under Tables. The pace of all moving ground is under Player\'s physics.'] : [] };
   }
 
   // --- Export ---
@@ -417,10 +486,11 @@ class Sm64 {
     const name = this.known(project.base), { level, area, number, index } = this.scene(name);
     const code = Buffer.from(this.segment(level.files.get(0x0e))), find = this.find(level), items = new Map(this.placed(name).map(o => [o.id, o])), changed = new Map();
     const copy = address => { const seg = address >>> 24; if (!changed.has(seg)) changed.set(seg, Buffer.from(this.segment(level.files.get(seg)))); return changed.get(seg); };
-    const terrain = this.terrain(level, area.terrain.address), gone = [];
+    const terrain = this.terrain(level, area.terrain.address), gone = [], turned_ = new Set();
     let start = null;
     for (const [id, edit] of Object.entries(project.edits || {})) {
       if (id === `${name}|start|0`) { if (edit.removed) throw new Error("Mario's start cannot be removed."); start = edit.transform; continue; }
+      if (id.startsWith(`${name}|track|`)) { if (edit.values?.['@direction'] === -1) turned_.add(Number(id.split('|')[2])); continue; }
       const item = items.get(id);
       if (!item) throw new Error(`${id} is not part of ${name}.`);
       const what = this.title(item), t = edit.transform || item, { param, acts } = this.settled(item, edit.values);
@@ -452,8 +522,9 @@ class Sm64 {
 
     // new objects: the course's line for its ground becomes a call to a list with that line and them
     const parts = [code], added = [], free = Array.from({ length: 255 }, (_, i) => 255 - i).filter(id => !level.models.has(id));
-    const given = new Map();
+    const given = new Map(), pieces = [];
     for (const add of project.added || []) {
+      if (String(add.source.id).startsWith('own|')) { pieces.push(add); continue; }
       const source = this.item(add.source.id), from = this.scene(source.scene).level, what = add.label || this.title(source), { param, acts } = this.settled(source, add.values);
       if (!this.fits(this.needs(from, source.model, source.behaviour), level)) throw new Error(`${what} cannot be in ${LEVELS[number][1]}: its model is not loaded there. The Object library says where it can be.`);
       let model = source.model;
@@ -475,9 +546,33 @@ class Sm64 {
       line.writeUInt32BE(param, 16); line.writeUInt32BE(source.behaviour, 20);
       added.push(line);
     }
+    if (pieces.length) {
+      let end = code.length;
+      const extra = [], put = data => { const from = end, pad = Buffer.alloc((8 - data.length % 8) % 8); extra.push(data, pad); end += data.length + pad.length; return 0x0e000000 + from; }, round = Buffer.alloc((8 - end % 8) % 8);
+      extra.push(round); end += round.length;
+      const behaves = put(piece.behaviour()), ground = [];
+      let faces = terrain.codes.length;
+      for (const add of pieces) {
+        const { triangles, pictures, label } = this.own.triangles(add.source.id.slice(4)), { solid, size, ground: kind } = own.told(add.values), some = own.standing(triangles, add.transform.rotation, size);
+        if (some.some(t => t.corners.some(c => c.p.some(v => Math.abs(v) > 32000)))) throw new Error(`${add.label || label} is too big for Super Mario 64.`);
+        if (!free.length) throw new Error('This course has no room for another model.');
+        const id = free.shift(), line = Buffer.alloc(8), object = Buffer.alloc(24);
+        line.set([0x22, 8, 0, id]); line.writeUInt32BE(piece.model(some, pictures, put), 4);
+        object.set([0x24, 24, 0x1f, id]); add.transform.position.forEach((v, i) => object.writeInt16BE(s16(v, add.label || label), 4 + i * 2)); object.writeUInt32BE(behaves, 20);
+        added.unshift(line); added.push(object);
+        if (solid) { const made = piece.ground(some, add.transform.position, kind); faces += made.count; ground.push(made.data); }
+      }
+      if (faces > 1900) throw new Error(`The course would have ${faces} triangles of ground, and Super Mario 64 has room for 1900: use simpler models, or turn off Solid.`);
+      if (end > 0x80000) throw new Error('The models of your own are too big for Super Mario 64: use simpler ones.');
+      if (ground.length) {  // the course's ground again, with theirs before its end
+        const seg = area.terrain.address >>> 24, data = changed.get(seg) || this.segment(level.files.get(seg)), now = this.terrainIn(data, terrain.start);
+        code.writeUInt32BE(put(Buffer.concat([data.subarray(now.start, now.end - 2), ...ground, Buffer.from([0, 0x42])])), area.terrain.at + 4);
+      }
+      parts[0] = Buffer.concat([code, ...extra]);
+    }
     if (added.length) {
       const at = area.terrain.at, line = Buffer.from(code.subarray(at, at + 8));
-      code.set([0x06, 8, 0, 0], at); code.writeUInt32BE(0x0e000000 + code.length, at + 4);
+      code.set([0x06, 8, 0, 0], at); code.writeUInt32BE(0x0e000000 + parts[0].length, at + 4);
       parts.push(line, ...added, Buffer.from([7, 4, 0, 0]));
     }
     if (level.mario && (start || play) && (play || level.mario.area === index)) {
@@ -485,6 +580,23 @@ class Sm64 {
       code[at + 2] = index;
       code.writeInt16BE(Math.round(toZxy(from.rotation)[1]), at + 4);
       from.position.forEach((v, i) => code.writeInt16BE(s16(v, "Mario's start"), at + 6 + i * 2));
+    }
+
+    // tables: numbers of the course's script, points of tracks, and the texts every course shares
+    const said = new Map(), moved = new Map();
+    for (const { path, table, row, name: column, value } of changesOf(project.tables, path => this.gameTable(path))) {
+      const [where, what] = path.split('/'), { at } = table.rows[row];
+      if (where === 'texts') { said.set(at, texts.writeLetters(texts.N64, value)); continue; }
+      if (where !== name) throw new Error(`${path} is not part of ${this.label(name)}.`);
+      if (what === 'music') code.writeUInt16BE(column === 'song' ? code.readUInt16BE(at + 4) & 0xff80 | value : value, column === 'song' ? at + 4 : at + 2);
+      else if (what === 'warps') code[at + { 'leads to': 3, area: 4, 'arrives at number': 5 }[column]] = column === 'leads to' ? code[at + 3] & 128 | value : value;
+      else if (what === 'shifts') { if (column === 'area') code[at + 3] = value; else code.writeInt16BE(value, at + { x: 4, y: 6, z: 8 }[column]); }
+      else if (what === 'greetings') code[at + 3] = value;
+      else { const n = table.track.number; if (!moved.has(n)) moved.set(n, table.track.points.map(p => [...p])); moved.get(n)[row]['xyz'.indexOf(column)] = value; }
+    }
+    for (const n of new Set([...moved.keys(), ...turned_])) {
+      const track = this.tracks()[n], points = moved.get(n) || track.points, data = copy(track.address);
+      (turned_.has(n) ? [...points].reverse() : points).forEach((p, i) => p.forEach((v, k) => data.writeInt16BE(v, track.at + i * 8 + 2 + k * 2)));
     }
 
     // everything changed goes after the end of the cartridge, on a line of 16 bytes
@@ -497,10 +609,20 @@ class Sm64 {
       const [from, to] = append(file.packed ? packMio0(data) : data);
       code.writeUInt32BE(from, file.at + 4); code.writeUInt32BE(to, file.at + 8);
     }
-    const [from, to] = append(Buffer.concat(parts));
+    if (parts[0] !== code) code.copy(parts[0]);  // what was changed in it since
+    const [from, to] = append(Buffer.concat(parts)), common = [];
+    if (said.size) {
+      const parts = [Buffer.from(this.words)];
+      let end = this.words.length;
+      for (const [at, letters] of said) { parts[0].writeUInt32BE(0x02000000 + end, at); parts.push(letters); end += letters.length; }
+      const [first, last] = append(packMio0(Buffer.concat(parts))), half = v => [(v + 0x8000) >>> 16, v & 0xffff];
+      // where the program names the place of the common part: its start and its end, each in two halves
+      for (const [value, high, low] of [[first, ...AT.wordsFrom], [last, ...AT.wordsTo]]) half(value).forEach((v, i) => common.push([[high, low][i], (this.rom.readUInt32BE([high, low][i]) & 0xffff0000 | v) >>> 0]));
+    }
     const rom = Buffer.alloc(Math.max(0x1000000, end), 0xff);
     this.rom.copy(rom); Buffer.concat(tail).copy(rom, this.rom.length);
     rom.writeUInt32BE(from, level.jump + 4); rom.writeUInt32BE(to, level.jump + 8);
+    for (const [at, value] of [...common, ...program.patches(this.rom, project.physics)]) rom.writeUInt32BE(value, at);
     if (play) {
       const star = Number.isInteger(play.star) && play.star >= 1 && play.star <= 6 ? play.star : 1;
       rom.set([0x13, 4, 0, number], AT.first);

@@ -66,21 +66,34 @@ class Cartridge {
   overlay(id) { if (!this.unpacked.has(id)) { const o = this.overlays[id]; this.unpacked.set(id, o.packed ? unpackBlz(this.stored(o.file)) : Buffer.from(this.stored(o.file))); } return this.unpacked.get(id); }
   file(name) { if (!this.paths.has(name)) throw new Error(`The cartridge has no file ${name}.`); return unpackLz(this.stored(this.paths.get(name))); }
 
-  // A new cartridge with changed words of the program's first 16 KB, which are stored as they are, and changed
+  // A new cartridge with changed words of the program (its first 16 KB are stored as they are; for a change past
+  // them the whole program goes unpacked after the end of the old cartridge) and changed
   // overlays, which go unpacked after the end of the old one. program: [[address, value]]; overlays: Map(id -> data)
-  write({ program = [], overlays = new Map() }) {
+  write({ program = [], overlays = new Map(), files = new Map() }) {
     const tail = [], pad = size => Buffer.alloc((512 - size % 512) % 512, 0xff), head = Buffer.from(this.rom.subarray(0, 0x4000)), first = pad(this.rom.length), changes = [];
     let end = this.rom.length + first.length;
     tail.push(first);
-    for (const [address, value] of program) {
-      if (address < this.program.base || address >= this.program.base + 0x4000) throw new Error('That part of the program is compressed.');
-      changes.push([this.rom.readUInt32LE(0x20) + address - this.program.base, value]);
-    }
+    const { base, data: whole } = this.program;
+    if (program.some(([address]) => address < base || address + 4 > base + whole.length)) throw new Error('That is not part of the program.');
+    if (program.some(([address]) => address >= base + 0x4000)) {
+      const data = Buffer.from(whole), rest = pad(data.length);
+      data.writeUInt32LE(0, this.mark);  // it no longer has to unpack itself
+      for (const [address, value] of program) data.writeUInt32LE(value, address - base);
+      changes.push([0x20, end], [0x2c, data.length]);
+      tail.push(data, rest); end += data.length + rest.length;
+    } else for (const [address, value] of program) changes.push([this.rom.readUInt32LE(0x20) + address - base, value]);
     for (const [id, data] of overlays) {
       const o = this.overlays[id], at = end, rest = pad(data.length);
       tail.push(data, rest); end += data.length + rest.length;
       changes.push([o.entry + 8, data.length], [o.entry + 12, 0], [o.entry + 28, data.length], [this.fat + o.file * 8, at], [this.fat + o.file * 8 + 4, at + data.length]);
     }
+    for (const [name, data] of files) {  // unpacked: the game tells by the mark a packed one starts with
+      if (!this.paths.has(name)) throw new Error(`The cartridge has no file ${name}.`);
+      const at = end, rest = pad(data.length), file = this.paths.get(name);
+      tail.push(data, rest); end += data.length + rest.length;
+      changes.push([this.fat + file * 8, at], [this.fat + file * 8 + 4, at + data.length]);
+    }
+    for (const [at, value] of changes) if (at < 0x15e) head.writeUInt32LE(value, at);
     head.writeUInt32LE(end, 0x80);
     head[0x14] = Math.max(head[0x14], Math.ceil(Math.log2(end / 0x20000)));
     head.writeUInt16LE(crc16(head.subarray(0, 0x15e)), 0x15e);

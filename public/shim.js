@@ -14,6 +14,34 @@
     input.addEventListener('cancel', () => resolve(null));
     input.click();
   });
+  const toBase64 = bytes => { let text = ''; for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(text); };
+  const pot = n => { let p = 8; while (p < n && p < 256) p <<= 1; return p; };
+  async function decodePicture(base64) {
+    const raw = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([raw]));
+    try {
+      const canvas = Object.assign(document.createElement('canvas'), { width: pot(bitmap.width), height: pot(bitmap.height) });
+      canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+      return toBase64(new Uint8Array(await blob.arrayBuffer()));
+    } finally { bitmap.close(); }
+  }
+  const pickModel = () => new Promise((resolve, reject) => {
+    const input = Object.assign(document.createElement('input'), { type: 'file', accept: '.glb,.obj' });
+    input.addEventListener('change', async () => {
+      const file = input.files[0];
+      if (!file) return resolve(null);
+      try {
+        if (file.size > 48e6) throw new Error('That model is too big: 48 MB at most.');
+        const text = toBase64(new Uint8Array(await file.arrayBuffer()));
+        const rawPics = await ask('ownPictures', text, file.name);
+        const pictures = await Promise.all(rawPics.map(decodePicture));
+        resolve(await ask('ownImport', text, file.name, pictures));
+      } catch (error) { reject(error); }
+    });
+    input.addEventListener('cancel', () => resolve(null));
+    input.click();
+  });
   window.sms = {
     ask, game: wanted,
     worldLevels: () => ask('levels'), worldCatalog: () => ask('catalog'), worldLoad: scene => ask('load', scene), worldModel: ref => ask('model', ref),
@@ -23,7 +51,8 @@
     worldPlay: async project => { const result = await ask('play', project, window.smsGalaxy.star(), document.getElementById('gx-character').value); window.smsEditor.flash(result.message); },
     worldTextures: (base, list) => ask('textures', base, list), worldModels: (base, list) => ask('models', base, list), worldModelPieces: async () => [],
     worldRetexturable: ref => ask('retexturable', ref), worldStagePlan: project => ask('stagePlan', project),
-    worldTextureImport: unavailable, worldModelImport: unavailable, worldSavePicture: unavailable,
+    worldTextureImport: unavailable, worldModelImport: async () => (await pickModel())?.model || null, worldSavePicture: unavailable,
+    pickOwnModel: pickModel,
   };
   if (wanted === 'galaxy') for (const option of [...document.getElementById('gx-character').options]) if (!['Mario', 'Luigi'].includes(option.value)) option.remove();
   window.smsOnPage = (_, hooks) => { addEventListener('pagehide', () => hooks.hide?.()); };

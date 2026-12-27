@@ -22,14 +22,14 @@ function columnNames(source, wanted) {
   return { names, offer };
 }
 
-// Mario's numbers: each field of the table with its count, and Mario's own values from the source.
+// The players' numbers: each field of the table with its count, and Mario's and Luigi's own values from the source.
 function physics(source) {
   const root = path.join(source, 'native/petari/src/Game/Player');
   const fields = [...fs.readFileSync(path.join(root, 'MarioConstFields.inc'), 'utf8').matchAll(/\{"(\w+)",[^']*'(\w)', (\d+)\}/g)];
-  const text = fs.readFileSync(path.join(root, 'MarioConst.cpp'), 'utf8'), from = text.indexOf('gMarioConstDefault = {');
-  const body = text.slice(from, text.indexOf('gMarioConstDefault2 = {', from)), values = {};
-  for (const line of body.matchAll(/\/\* (\w+) \*\/ (.+?),?\s*$/gm)) values[line[1]] = (line[2].match(/-?(?:0x[0-9a-fA-F]+|\d+\.?\d*(?:e-?\d+)?)/g) || []).map(Number);
-  return fields.flatMap(([, name, kind, count]) => values[name]?.length === Number(count) ? [{ name, whole: kind !== 'f', values: values[name] }] : []);
+  const text = fs.readFileSync(path.join(root, 'MarioConst.cpp'), 'utf8'), from = text.indexOf('gMarioConstDefault = {'), second = text.indexOf('gMarioConstDefault2 = {', from);
+  const read = body => { const values = {}; for (const line of body.matchAll(/\/\* (\w+) \*\/ (.+?),?\s*$/gm)) values[line[1]] = (line[2].match(/-?(?:0x[0-9a-fA-F]+|\d+\.?\d*(?:e-?\d+)?)/g) || []).map(Number); return values; };
+  const values = read(text.slice(from, second)), luigi = second < 0 ? values : read(text.slice(second, text.indexOf('\n};', second)));
+  return fields.flatMap(([, name, kind, count]) => values[name]?.length === Number(count) ? [{ name, whole: kind !== 'f', values: values[name], luigi: luigi[name]?.length === Number(count) ? luigi[name] : values[name] }] : []);
 }
 
 function objects(source, install) {
@@ -63,6 +63,6 @@ function build({ source, install, tables, stageNames }) {
   for (const buffer of tables) { try { for (const c of bcsv(buffer).columns) wanted.add(parseInt(c.hash, 16)); } catch (_) { /* not a table */ } }
   const { names, offer } = columnNames(source, wanted);
   stageNames.forEach(offer);  // a scenario table has a column for each of its zones
-  return { version: 2, columns: names, unnamed: wanted.size - Object.keys(names).length, keys: keys(source), objects: objects(source, install), physics: physics(source) };
+  return { version: 3, columns: names, unnamed: wanted.size - Object.keys(names).length, keys: keys(source), objects: objects(source, install), physics: physics(source) };
 }
 module.exports = { build };

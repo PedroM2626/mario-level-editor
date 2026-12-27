@@ -5,6 +5,7 @@ const fs = require('fs'), path = require('path');
 const { bcsv, writeBcsv, kcl, toWorld, toLocal, matrix, apply } = require('./formats');
 const facts = require('./facts');
 const { Second, PREFIX } = require('./galaxy2');
+const { readPak } = require('./pak'), { readGalaxy } = require('./texts'), { changesOf } = require('./tables');
 
 const CATEGORIES = [
   { id: 'buildings', label: 'Planets & terrain' }, { id: 'interactive', label: 'Map parts & switches' }, { id: 'enemies', label: 'Enemies' },
@@ -24,10 +25,17 @@ const LINKS = /^(SW_|CommonPath_ID|ClippingGroupId|GroupId|DemoGroupId|ViewGroup
 const humanize = name => name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
 const pattern = glob => new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*\//g, '(?:.*/)?').replace(/\*/g, '[^/]*')}$`);
 
+// Songs, each by a stage that plays it.
+const SONGS = [['EggStarGalaxy', 'Good Egg Galaxy'], ['HoneyBeeKingdomGalaxy', 'Honeyhive Galaxy'], ['HeavenlyBeachGalaxy', 'Beach Bowl Galaxy'], ['PhantomGalaxy', 'Ghostly Galaxy'], ['CosmosGardenGalaxy', 'Gusty Garden Galaxy'], ['BattleShipGalaxy', 'Battlerock Galaxy'],
+  ['HellProminenceGalaxy', 'Melty Molten Galaxy'], ['SandClockGalaxy', 'Dusty Dune Galaxy'], ['FactoryGalaxy', 'Toy Time Galaxy'], ['OceanFloaterLandGalaxy', 'Buoy Base Galaxy'], ['SnowCapsuleGalaxy', 'Snow Cap Galaxy'], ['SkullSharkGalaxy', 'Bonefin Galaxy'], ['FishTunnelGalaxy', 'Drip Drop Galaxy'],
+  ['HeavensDoorGalaxy', 'Gateway Galaxy'], ['BeltConveyerExGalaxy', 'Sweet Sweet Galaxy'], ['CocoonExGalaxy', 'Bubble Breeze and dark rooms'], ['BreakDownPlanetGalaxy', "Flipswitch and Hurry-Scurry"], ['KoopaJrShipLv1Galaxy', "Bowser Jr.'s fleet"], ['KoopaBattleVs1Galaxy', "Bowser's reactors"], ['KoopaBattleVs3Galaxy', "Bowser's Galaxy Reactor"],
+  ['TriLegLv1Galaxy', 'Bosses'], ['LibraryRoom', 'Library'], ['PeachCastleGardenGalaxy', 'Prologue']];
+
 class Galaxy {
   // launcher: the sms-launcher source; files: folder with StageData and ObjectData; cache: where facts are kept;
   // files2: the same two folders of Galaxy 2, whose stages then stand beside Galaxy 1's
-  constructor({ launcher, files, files2, nebulaSource, nebulaInstall, cache }) {
+  constructor({ launcher, files, files2, nebulaSource, nebulaInstall, nebulaPak, cache }) {
+    this.pak = nebulaPak;
     this.archive = require(path.join(launcher, 'src/archive.js'));
     this.j3d = require(path.join(launcher, 'src/j3d.js'));
     this.levelModel = require(path.join(launcher, 'src/level-model.js'));
@@ -56,7 +64,7 @@ class Galaxy {
 
   readFacts(cache, source, install) {
     const file = path.join(cache, 'facts.json');
-    try { const saved = JSON.parse(fs.readFileSync(file, 'utf8')); if (saved.version === 2) return saved; } catch (_) { /* first run */ }
+    try { const saved = JSON.parse(fs.readFileSync(file, 'utf8')); if (saved.version === 3) return saved; } catch (_) { /* first run */ }
     const built = facts.build({ source, install, tables: this.everyTable(), stageNames: this.names });
     fs.mkdirSync(cache, { recursive: true });
     fs.writeFileSync(file, JSON.stringify(built));
@@ -251,8 +259,39 @@ class Galaxy {
   }
   keyOf(gamePath) { const at = gamePath.toLowerCase().replace(/\.arc(?=\/)/g, ''); return this.keyRules.find(([test]) => test.test(at))?.[1] || ['#']; }
 
+  // --- Texts, music and models of the player's own ---
+  // What everybody says, in English: { group: [{ id, text }] }, by the first part of a message's name (often its galaxy).
+  texts() {
+    if (this.texts_) return this.texts_;
+    const names = ['message.bmg', 'messageid.tbl'].map(f => `UsEnglish/MessageData/Message/${f}`), found = this.pak && fs.existsSync(this.pak) ? readPak(this.pak, names) : new Map(), out = new Map();
+    if (found.size === 2) for (const line of readGalaxy(...names.map(n => found.get(n)))) if (line.id) { const group = line.id.split('_')[0]; (out.get(group) || out.set(group, []).get(group)).push(line); }
+    return this.texts_ = out;
+  }
+  ownTable(gamePath) {
+    const [, kind, name] = /^(Texts|Music)\/(\w+)$/.exec(String(gamePath)) || [], row = (columns, rows, key = ['#']) => ({ path: gamePath, key, columns, rows });
+    if (kind === 'Texts' && this.texts().has(name)) return row([{ name: 'id', type: 'text', fixed: true }, { name: 'text', type: 'text', long: true }], this.texts().get(name), ['id']);
+    if (kind === 'Music' && this.names.includes(name)) return row([{ name: 'song of', type: 'int', min: 0, max: SONGS.length, options: [[0, 'Its own'], ...SONGS.map(([, label], i) => [i + 1, label])] }], [{ 'song of': 0 }]);
+    return null;
+  }
+  // The files a level puts in place of the game's: a model of the player's own (.glb), as what is seen or what is solid.
+  ownModels(project) {
+    return Object.entries(project.ownModels || {}).flatMap(([name, own]) => {
+      const archive = this.objectFiles.get(name.toLowerCase()), files = archive && this.object(archive);
+      if (!files) throw new Error(`The game has no model called ${name}.`);
+      return Object.entries(own).map(([part, { data }]) => {
+        const glb = Buffer.from(String(data), 'base64'), found = [...files.keys()].find(f => part === 'solid' ? f === `${name.toLowerCase()}.kcl` : f === `${name.toLowerCase()}.bdl` || f === `${name.toLowerCase()}.bmd`);
+        if (!['look', 'solid'].includes(part) || glb.toString('latin1', 0, 4) !== 'glTF') throw new Error(`The model for ${name} is not a .glb file.`);
+        if (!found) throw new Error(`${name} has ${part === 'solid' ? 'nothing solid' : 'no model'} of its own to replace.`);
+        return [`ObjectData/${archive}.arc/${archive}${part === 'solid' ? '.kcl' : ''}.glb`, glb];
+      });
+    });
+  }
+
   tableList(scene) {
     const list = [], add = (group, gamePath) => list.push({ group, path: gamePath, label: gamePath.split('/').slice(2).join('/') });
+    if (this.isGalaxy(scene)) list.push({ group: this.label(scene), path: `Music/${scene}`, label: 'Music' });
+    const own = [...new Set(this.zones(scene).map(z => z.name))].filter(name => this.texts().has(name));
+    for (const name of own) list.push({ group: this.label(scene), path: `Texts/${name}`, label: `Texts${own.length > 1 ? `: ${this.label(name)}` : ''}` });
     if (this.scenario(scene)) for (const file of this.scenario(scene).keys()) if (file.endsWith('.bcsv')) list.push({ group: 'Stars and zones', path: `StageData/${scene}Scenario.arc/${file}`, label: file });
     for (const zone of new Set(this.zones(scene).map(z => z.name))) {
       for (const [file, data] of this.stage(zone)) if (/^jmp\/|\.(bcam|tbl|bcsv)$/.test(file) && data.readUInt32BE(0)) add(this.label(zone), `StageData/${zone}.arc/${file}`);
@@ -261,7 +300,8 @@ class Galaxy {
     }
     list.push({ group: 'Whole game', path: 'ObjectData/LightData.arc/lightdata.bcsv', label: 'Light presets' });
     for (const name of this.firstObjects) if (name !== 'LightData') for (const [file, data] of this.object(name)) if (/\.(bcsv|banmt|pa)$/.test(file) && data.length >= 16 && data.readUInt32BE(0)) list.push({ group: 'Whole game', path: `ObjectData/${name}.arc/${file}`, label: `${name} · ${file}` });
-    return list.filter(entry => this.tableData(entry.path));
+    for (const [name, lines] of this.texts()) if (!own.includes(name)) list.push({ group: 'Texts of the whole game', path: `Texts/${name}`, label: `${name} (${lines.length})` });
+    return list.filter(entry => /^(Texts|Music)\//.test(entry.path) || this.tableData(entry.path));
   }
   tableData(gamePath) {
     const match = /^(StageData|ObjectData)\/(.+?)\.arc\/(.+)$/.exec(String(gamePath));
@@ -273,6 +313,8 @@ class Galaxy {
     return this.names.includes(scene) ? this.scenario(scene)?.get(file) || null : null;
   }
   gameTable(gamePath) {
+    const own = this.ownTable(gamePath);
+    if (own) return own;
     const data = this.tableData(gamePath);
     if (!data) throw new Error('That table is not in the game files.');
     return { path: gamePath, key: this.keyOf(gamePath), ...this.table(data) };
@@ -280,6 +322,104 @@ class Galaxy {
 
   // What the engine makes of an object (see galaxy2.js); Galaxy 1's own are all its own.
   support(table, name) { return this.second && /^(objinfo|mappartsinfo|areaobjinfo|cameracubeinfo|planetobjinfo|soundinfo|demoobjinfo)$/.test(table) ? this.second.support(table, name) : { how: 'same' }; }
+
+  // --- Movement ---
+  // The rails of a stage file by their number: { id of their row, row, points: [{ id, row }] }.
+  rails(scene) {
+    const key = `rails|${scene}`, stage = this.stage(scene);
+    if (this.railsOf?.get(key)?.stage === stage) return this.railsOf.get(key).rails;
+    const info = 'jmp/path/commonpathinfo', rails = new Map();
+    if (stage.has(info)) this.table(stage.get(info)).rows.forEach((row, index) => {
+      const file = `jmp/path/commonpathpointinfo.${row.no}`;
+      if (stage.has(file)) rails.set(row.l_id, { id: `${scene}|${info}|${index}`, row, file, points: this.table(stage.get(file)).rows.map((point, i) => ({ id: `${scene}|${file}|${i}`, row: point })) });
+    });
+    (this.railsOf ||= new Map()).set(key, { stage, rails });
+    return rails;
+  }
+  // What of an object is its movement, in words: each field names the rows (`ids`) and the column it is kept in.
+  movement(id) {
+    const { scene, row, file } = this.row(id), table = PLACED.exec(file)?.[3], fields = [], notes = [];
+    const rail = table && row.CommonPath_ID >= 0 ? this.rails(scene).get(row.CommonPath_ID) : null;
+    if (rail) {
+      const ids = rail.points.map(p => p.id), at = (column, label, more = {}) => fields.push({ label, ids, column, type: 'int', min: 0, max: 100000, values: rail.points.map(p => p.row[column]), ...more });
+      const sharing = this.placed(scene).filter(o => o.table !== 'rail' && o.row.CommonPath_ID === row.CommonPath_ID).length;
+      if (table === 'mappartsinfo') {
+        const timed = rail.points.some(p => p.row.point_arg7 === 1);
+        at('point_arg0', timed ? 'Frames to the next point' : 'Speed on the rail');
+        at('point_arg5', 'Wait at each point (frames)');
+        at('point_arg1', 'Frames to reach full speed');
+      }
+      fields.push({ label: 'Direction', ids: [rail.id], column: '@direction', type: 'choice', values: [1], options: [[1, 'As made'], [-1, 'The other way']] });
+      if (table === 'mappartsinfo') fields.push({ label: 'At the end of the rail', ids: [rail.id], column: 'path_arg1', type: 'choice', values: [rail.row.path_arg1], options: [[-1, 'Turns back (usual)'], [0, 'Stops'], [1, 'Turns back'], [2, 'Starts again'], [3, 'Vanishes']] });
+      if (sharing > 1) notes.push(`${sharing} objects follow this rail: all of them change.`);
+    } else if (table === 'mappartsinfo') notes.push('It follows no rail: it can turn in its place.');
+    if (table === 'mappartsinfo' && 'RotateSpeed' in row) {
+      const timed = row.RotateAccelType === 2, add = (column, label, more) => fields.push({ label, ids: [id], column, type: 'int', min: -100000, max: 100000, values: [row[column]], ...more });
+      add('RotateSpeed', timed ? 'Frames for one turn' : 'Turning speed (hundredths of a degree a frame)', { view: 'size', min: 0 });
+      add('RotateSpeed', 'Turning direction', { view: 'way', type: 'choice', options: [[1, 'Forward'], [-1, 'Backward']] });
+      add('RotateAxis', 'Turns about its own', { type: 'choice', options: [[-1, 'X (usual)'], [0, 'X'], [1, 'Y'], [2, 'Z']] });
+      add('RotateAngle', 'Degrees of a turn (0: never stops)', { min: -1 });
+      add('RotateStopTime', 'Wait after a turn (frames)', { min: -1 });
+      add('RotateType', 'After a turn', { type: 'choice', options: [[-1, 'Turns back (usual)'], [0, 'Stops'], [1, 'Turns back'], [2, 'Goes on']] });
+      add('MoveConditionType', 'Moves', { type: 'choice', options: [[-1, 'Always (usual)'], [0, 'Always'], [1, 'Once someone stands on it']] });
+    }
+    return { fields, notes };
+  }
+
+  // Every number of a level a mode or the randomizer can work on (see challenge.js).
+  knobs(project) {
+    const out = [], base = this.known(project.base), edits = project.edits || {}, num = v => typeof v === 'number';
+    const take = (at, row, name, was, more) => { for (const [column, kind, what, extra = {}] of more) { const value = was?.[column] ?? row[column]; if (num(value) && value !== 0 && (value !== -1 || extra.negative)) out.push({ at, column, kind, value, whole: true, min: -1e9, max: 1e9, unset: true, name, what, ...extra }); } };
+    const ofObject = (at, table, row, was, name, id) => {
+      const now = { ...row, ...was };
+      if (table === 'mappartsinfo') take(at, row, name, was, [['RotateSpeed', 'spin', 'turning speed', { signed: true, inverse: now.RotateAccelType === 2 }], ['RotateStopTime', 'wait', 'wait after a turn']]);
+      const fact = this.facts.objects[String(row.name || '').toLowerCase()];
+      for (const [column, { label }] of Object.entries(fact?.args || {})) {
+        if (!/^Obj_arg\d$/.test(column) || /^(StarPiece|Coin)/.test(row.name)) continue;
+        const foe = /^(Enemy|Boss)$/.test(fact.folder);
+        const kind = /camera|jump|flight|valid|^is[A-Z]|type|sheet/i.test(label) ? null : /(bullet|fire_?ball|ball|beam|rock|shot).*speed/i.test(label) ? ['shot'] : /shot_?interval|interval_?step|attack_?time/i.test(label) ? ['shot', { inverse: true }] : /time_?limit|life_?time|time_?to_?break/i.test(label) ? ['time'] : /speed/i.test(label) ? [foe ? 'enemy' : /rotat|angular/i.test(label) ? 'spin' : 'platform', { signed: /rotat|angular/i.test(label) }] : null;
+        if (kind) take(at, row, name, was, [[column, kind[0], label, kind[1]]]);
+      }
+    };
+    for (const scene of new Set(this.zones(base).map(z => z.name))) {
+      const users = new Map();
+      for (const item of this.placed(scene)) {
+        if (item.table === 'rail') continue;
+        const edit = edits[item.id];
+        if (edit?.removed) continue;
+        ofObject({ edit: item.id }, item.table, item.row, edit?.values, item.label, item.id);
+        const rail = item.row.CommonPath_ID;
+        if (rail >= 0) { if (!users.has(rail)) users.set(rail, []); users.get(rail).push(item); }
+      }
+      for (const [number, items] of users) {
+        const rail = this.rails(scene).get(number), parts = items.filter(o => o.table === 'mappartsinfo');
+        if (!rail || !parts.length) continue;
+        const owners = parts.map(o => o.id), name = `${parts[0].label}${parts.length > 1 ? ` and ${parts.length - 1} more` : ''}, rail ${number}`;
+        // every point of a rail rolls as its first: a platform keeps its pace unless the points themselves differ
+        for (const p of rail.points) { const was = edits[p.id]?.values, timed = (was?.point_arg7 ?? p.row.point_arg7) === 1;
+          take({ edit: p.id }, p.row, name, was, [['point_arg0', 'platform', timed ? 'time to the next point' : 'speed', { inverse: timed, owners, like: rail.id }], ['point_arg5', 'wait', 'wait at a point', { owners, like: rail.id }]]); }
+        out.push({ at: { edit: rail.id }, column: '@direction', kind: 'direction', value: edits[rail.id]?.values?.['@direction'] ?? 1, owners, name, what: 'direction' });
+      }
+    }
+    for (const add of project.added || []) { const source = this.row(add.source.id); ofObject({ added: add.uid }, PLACED.exec(source.file)?.[3], source.row, add.values, add.label || add.type, add.uid); }
+    const player = { gravity: ['mGravityJumping'], jump: ['mJumpHeight'], run: ['mWalkSpeed', 'mJumpFrontSpeed'] };
+    for (const who of [0, 1]) for (const [kind, names] of Object.entries(player)) for (const name of names) {
+      const field = this.facts.physics.find(f => f.name === name), own = who ? field?.luigi : field?.values, was = project[who ? 'physics2' : 'physics']?.[name];
+      own?.forEach((v, index) => out.push({ at: { physics: name, index, who }, column: name, kind, value: was?.[index] ?? v, whole: field.whole, name: who ? 'Luigi' : 'Mario', what: name.slice(1), like: `player|${kind}` }));
+    }
+    return out;
+  }
+  single(id) { return String(id).split('|').length === 3; }
+  sceneOf(id) { return String(id).split('|')[0]; }
+  platform(o) { return o.table === 'mappartsinfo' && !/sky|^VR/i.test(o.key || '') && this.moves(o.id); }
+  moves(id) { if (!this.single(id)) return false; const { row } = this.row(id); return row.CommonPath_ID >= 0 || Boolean(row.RotateSpeed > 0 || row.RotateSpeed < -1); }
+  // Free to be moved, copied or taken out: nothing else in the stage waits for it.
+  free(o) {
+    if (o.source) return true;
+    const { row } = this.row(o.id);
+    return !['CommonPath_ID', 'SW_DEAD', 'SW_A', 'SW_B', 'SW_APPEAR', 'SW_SLEEP', 'GroupId', 'ClippingGroupId', 'MapParts_ID', 'DemoGroupId', 'CastId', 'FollowId'].some(name => row[name] >= 0);
+  }
+  alike(a, b) { return a.table === b.table; }
 
   // --- Export ---
   // The project's changes as patches: { "game path": { patch, key, set, add, remove } }, and Mario's numbers.
@@ -312,7 +452,15 @@ class Galaxy {
       return values;
     };
 
+    const backwards = [];
     for (const [id, edit] of Object.entries(project.edits || {})) {
+      if (/\|jmp\/path\/commonpathinfo\|\d+$/.test(id)) {
+        const { '@direction': way, ...values } = edit.values || {}, found = this.row(id);
+        if (!zones.some(z => z.name === found.scene)) throw new Error(`${id} is not part of ${base}.`);
+        if (Object.keys(values).length) set(found.path, this.table(this.stage(found.scene).get(found.file)), found.index, values);
+        if (way === -1) backwards.push(found);
+        continue;
+      }
       const copy = Number(String(id).split('|')[3] || 0), found = this.row(id), table = this.table(this.stage(found.scene).get(found.file));
       const zone = zones.filter(z => z.name === found.scene)[copy];
       if (!zone) throw new Error(`${id} is not part of ${base}.`);
@@ -335,25 +483,43 @@ class Galaxy {
       if (Object.keys(values).length) set(found.path, table, found.index, values);
     }
 
+    // A rail the other way: its points in turned order. A point's place, turn and wait go with it; the speed of a stretch
+    // is kept by the point it begins at, which is now the one at its other end.
+    for (const { scene, row } of backwards) {
+      const file = `jmp/path/commonpathpointinfo.${row.no}`, gamePath = `StageData/${scene}.arc/${file}`, table = this.table(this.stage(scene).get(file)), n = table.rows.length;
+      const now = table.rows.map((point, i) => ({ ...point, ...out[gamePath]?.set.get(i)?.values }));
+      table.rows.forEach((point, j) => {
+        const from = now[n - 1 - j], stretch = now[j === n - 1 ? row.closed === 'CLOSE' ? n - 1 : 0 : n - 2 - j], values = {};
+        for (const column of Object.keys(point)) if (column !== 'id' && !column.startsWith('#')) {
+          const value = /^point_arg[017]$/.test(column) ? stretch[column] : from[column.replace(/^pnt([12])/, (_, k) => `pnt${3 - k}`)];
+          if (value !== now[j][column] || value !== point[column]) values[column] = value;
+        }
+        if (Object.keys(values).length) set(gamePath, table, j, values);
+      });
+    }
+
     const used = new Map();
     for (const added of project.added || []) {
       const source = this.row(added.source.id), [, folder, , name] = /^jmp\/(\w+)\/(\w+)\/(\w+)$/.exec(source.file) || [];
       const layer = /^(common|layer[a-p])$/.test(added.layer || '') ? added.layer : 'common', file = `jmp/${folder}/${layer}/${name}`;
       if (!folder || /^(start|generalpos)$/.test(folder)) throw new Error(`${added.label} cannot be added as a new object.`);
-      const data = this.stage(base).get(file);
-      if (!data) throw new Error(`${base} has no ${layer} layer for ${added.label}.`);
-      const target = this.table(data), gamePath = `StageData/${base}.arc/${file}`, group = `${folder}/${name}`;
-      if (!used.has(group)) used.set(group, Math.max(-1, ...[...this.stage(base)].flatMap(([other, bytes]) => { const m = PLACED.exec(other); return m && m[1] === folder ? this.table(bytes).rows.map(r => r.l_id ?? -1) : []; })));
+      const zone = zones.find(z => z.name === (added.zone || base));
+      if (!zone) throw new Error(`${added.zone} is not part of ${base}.`);
+      const data = this.stage(zone.name).get(file);
+      if (!data) throw new Error(`${zone.name} has no ${layer} layer for ${added.label}.`);
+      const target = this.table(data), gamePath = `StageData/${zone.name}.arc/${file}`, group = `${zone.name}/${folder}/${name}`;
+      if (!used.has(group)) used.set(group, Math.max(-1, ...[...this.stage(zone.name)].flatMap(([other, bytes]) => { const m = PLACED.exec(other); return m && m[1] === folder ? this.table(bytes).rows.map(r => r.l_id ?? -1) : []; })));
       const id = used.get(group) + 1;
       used.set(group, id);
       const row = { ...source.row };
-      if (added.source.fresh || source.scene !== base) for (const column of Object.keys(row)) if (LINKS.test(column) && typeof row[column] === 'number') row[column] = -1;
-      Object.assign(row, added.values, placeValues(row, added.transform), { l_id: id });
+      if (added.source.fresh || source.scene !== zone.name) for (const column of Object.keys(row)) if (LINKS.test(column) && typeof row[column] === 'number') row[column] = -1;
+      Object.assign(row, added.values, placeValues(row, toLocal(zone.place, added.transform)), { l_id: id });
       const allowed = target.columns.length ? new Set(target.columns.map(c => c.name)) : null;
       patchOf(gamePath).add.push(Object.fromEntries(Object.entries(row).filter(([column]) => !column.startsWith('#') && (!allowed || allowed.has(column)))));
     }
 
     for (const [gamePath, rows] of Object.entries(project.tables || {})) {
+      if (/^(Texts|Music)\//.test(gamePath)) continue;
       const table = this.gameTable(gamePath);
       for (const [index, values] of Object.entries(rows)) if (Object.keys(values).length) { if (!table.rows[index]) throw new Error(`${gamePath} has no row ${index}.`); set(gamePath, table, Number(index), values); }
     }
@@ -364,34 +530,38 @@ class Galaxy {
     }));
   }
 
-  physics(project) {
+  physics(project, who = 0) {
     const known = new Map(this.facts.physics.map(f => [f.name, f])), out = [];
-    for (const [name, values] of Object.entries(project.physics || {})) for (const [index, value] of Object.entries(values)) {
+    for (const [name, values] of Object.entries(project[who ? 'physics2' : 'physics'] || {})) for (const [index, value] of Object.entries(values)) {
       const field = known.get(name);
-      if (!field || !(Number(index) in field.values) || !Number.isFinite(value) || field.whole && !Number.isInteger(value)) throw new Error(`Mario's ${name} cannot be ${value}.`);
-      if (Math.fround(value) !== Math.fround(field.values[index])) out.push([name, Number(index), value]);
+      if (!field || !(Number(index) in field.values) || !Number.isFinite(value) || field.whole && !Number.isInteger(value)) throw new Error(`${who ? 'Luigi' : 'Mario'}'s ${name} cannot be ${value}.`);
+      if (Math.fround(value) !== Math.fround((who && field.luigi || field.values)[index])) out.push([name, Number(index), value]);
     }
     return out;
   }
 
   // Writes the mod to `folder` (made new). `play`: { stage, scenario, character } starts the game in the stage.
   buildMod(project, folder, { code, play = null } = {}) {
-    const patches = this.patches(project), numbers = this.physics(project), id = modId(project.name);
+    const patches = this.patches(project), numbers = this.physics(project), luigi = this.physics(project, 1), id = modId(project.name), models = this.ownModels(project), lines = {}, songs = [];
+    for (const { path: at, table, row, value } of changesOf(Object.fromEntries(Object.entries(project.tables || {}).filter(([k]) => /^(Texts|Music)\//.test(k))), at => this.ownTable(at) || this.gameTable(at)))
+      if (at.startsWith('Texts/')) lines[table.rows[row].id] = value; else if (value) songs.push(`music ${at.slice(6)} ${SONGS[value - 1][0]}`);
     if (fs.existsSync(folder)) throw new Error(`${folder} is already there.`);
     const made = this.converts(project.base, patches);
     const write = (file, data) => { const at = path.join(folder, file); fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, data); };
-    const needsCode = Boolean(numbers.length || play);
-    if (needsCode && !fs.existsSync(code)) throw new Error('Mario\'s physics and Play need the editor\'s game code: run build-mod.bat once.');
+    const needsCode = Boolean(numbers.length || luigi.length || songs.length || play);
+    if (needsCode && !fs.existsSync(code)) throw new Error('Mario\'s physics, music and Play need the editor\'s game code: run build-mod.bat once.');
     write('luma.json', JSON.stringify({ format: '1.0', id, version: '1.0.0', name: project.name, summary: `Changes to ${this.label(project.base)} made in the level editor.`.slice(0, 120), authors: ['level-editor'],
       game: { id: 'RMG', regions: [this.gameId] }, layers: [{ name: 'base' }], ...made.classes.length && { pre_standard: { layers: { base: { object_classes: made.classes } } } }, ...needsCode && { code: { platforms: ['windows-x64'] } } }, null, 2));
     fs.mkdirSync(path.join(folder, 'layers/base'), { recursive: true });
     for (const [gamePath, data] of made.files) write(`layers/base/files/${gamePath}`, typeof data === 'string' ? fs.readFileSync(data) : data);
     for (const [gamePath, patch] of Object.entries(made.patches)) write(`layers/base/patches/${gamePath}.json`, JSON.stringify(patch, null, 1));
+    for (const [file, data] of models) write(`layers/base/files/${file}`, data);
+    if (Object.keys(lines).length) write('layers/base/merge/MessageData/messages.json', JSON.stringify({ lines }, null, 1));
     if (needsCode) {
       fs.mkdirSync(path.join(folder, 'code/windows-x64'), { recursive: true });
-      write('code/windows-x64/mod.dll', withSettings(fs.readFileSync(code), [...play ? [`stage ${play.stage} ${play.scenario}${play.character === 'Luigi' ? ' Luigi' : ''}`] : [], ...numbers.map(([name, index, value]) => `number ${name} ${index} ${value.toFixed(6)}`), ''].join('\n')));
+      write('code/windows-x64/mod.dll', withSettings(fs.readFileSync(code), [...play ? [`stage ${play.stage} ${play.scenario}${play.character === 'Luigi' ? ' Luigi' : ''}`] : [], ...songs, ...numbers.map(([name, index, value]) => `number ${name} ${index} ${value.toFixed(6)}`), ...luigi.map(([name, index, value]) => `luigi ${name} ${index} ${value.toFixed(6)}`), ''].join('\n')));
     }
-    return { id, folder, tables: Object.keys(patches).length, numbers: numbers.length, left: made.left, brought: made.files.size };
+    return { id, folder, tables: Object.keys(patches).length, numbers: numbers.length + luigi.length, left: made.left, brought: made.files.size };
   }
 
   // The archives an object needs that Galaxy 1 lacks: its own, those of its parts, and the models its shadows are cast by.
@@ -482,7 +652,7 @@ class Galaxy {
       const read = stars ? this.scenario(scene) : this.stage(scene);
       files.set(`StageData/${archive}.arc`, this.pack(new Map([...read].map(([file, data]) => [file, changes[file] ? writeBcsv(patched(this.table(data), changes[file])) : data])), scene));
     }
-    if (Object.keys(project.physics || {}).length) notes.push('Mario\'s changed numbers are not part of a stage');
+    if (Object.keys(project.physics || {}).length || Object.keys(project.physics2 || {}).length) notes.push('The players\' changed numbers are not part of a stage');
     return { files, stage: { galaxy: second ? base.slice(PREFIX.length) : base, game: second ? 2 : 1 }, notes };
   }
   pack(files, name) {

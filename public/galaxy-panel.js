@@ -35,7 +35,20 @@
   };
 
   // One value's input: checks what is typed against the column's type, then hands it over.
-  function input(value, { type, min = -Infinity, max = Infinity }, changed, save) {
+  function input(value, { type, min = -Infinity, max = Infinity, options, long }, changed, save) {
+    if (options) {
+      const node = make('select', { className: changed ? 'gx-changed' : '' }, ...options.map(([v, text]) => new Option(text, String(v))));
+      if (!options.some(([v]) => v === value)) node.append(new Option(`Number ${value}`, String(value)));
+      node.value = String(value);
+      node.addEventListener('change', () => save(Number(node.value)));
+      return node;
+    }
+    if (long) {
+      const node = make('textarea', { value: String(value), spellcheck: false, className: `gx-text${changed ? ' gx-changed' : ''}`, rows: Math.min(8, String(value).split('\n').length) });
+      node.addEventListener('change', () => save(node.value));
+      node.addEventListener('keydown', event => event.stopPropagation());
+      return node;
+    }
     const node = make('input', { value: type === 'float' ? String(Math.round(value * 1e4) / 1e4) : String(value), spellcheck: false, className: changed ? 'gx-changed' : '' });
     if (type !== 'text') node.inputMode = 'decimal';
     const before = node.value;
@@ -51,6 +64,108 @@
   // --- Properties of the selected object ---
   const cache = new Map();
   const properties = id => { if (!cache.has(id)) cache.set(id, window.sms.ask('properties', id).catch(error => { cache.delete(id); throw error; })); return cache.get(id); };
+  const isAdded = id => editor().project.added.some(a => a.uid === id);
+  // Writes values of rows, the page's objects or not (a rail has no object of its own): [[id, column, value, original]].
+  function setMany(what, list) {
+    editor().change(what, () => {
+      const project = editor().project;
+      for (const [id, name, value, original] of list) {
+        const add = project.added.find(a => a.uid === id), own = add || (project.edits[id] ||= {});
+        own.values = { ...own.values, [name]: value };
+        if (value === original) delete own.values[name];
+        if (!Object.keys(own.values).length) delete own.values;
+        if (!add && !Object.keys(own).length) delete project.edits[id];
+      }
+    });
+  }
+  const valuesOf = id => (isAdded(id) ? editor().project.added.find(a => a.uid === id) : editor().project.edits[id])?.values || {};
+  // A new value: a number, or what is done to the one that is there (x2, /2, +10, -=10).
+  function worked(text, now, { type, min = -Infinity, max = Infinity }) {
+    const match = /^\s*(x|\*|\/|\+=?|-=)?\s*(-?\d+(?:[.,]\d+)?)\s*$/i.exec(text);
+    if (!match) return null;
+    const by = Number(match[2].replace(',', '.')), how = (match[1] || '').toLowerCase();
+    const next = !how ? by : how === 'x' || how === '*' ? now * by : how === '/' ? now / by : how[0] === '+' ? now + by : now - by, value = type === 'int' ? Math.round(next) : Math.round(next * 1e4) / 1e4;
+    return Number.isFinite(value) && value >= min && value <= max ? value : null;
+  }
+
+  // --- Movement: where a platform goes, how fast, and how it turns ---
+  const moves = new Map();
+  const movementOf = id => { if (!moves.has(id)) moves.set(id, window.sms.ask('movement', id).catch(error => { moves.delete(id); throw error; })); return moves.get(id); };
+  function movementRow(field, object) {
+    const own = id => object.added && id === object.source.id ? object.id : id;  // a copy turns by itself, and shares its rail
+    const cells = field.ids.map((id, i) => ({ id: own(id), original: field.values[i], now: valuesOf(own(id))[field.column] ?? field.values[i] })), changed = cells.some(c => c.now !== c.original);
+    const seen = v => field.view === 'way' ? v < -1 ? -1 : 1 : field.view === 'size' ? v === -1 ? 0 : Math.abs(v) : v, all = [...new Set(cells.map(c => seen(c.now)))];
+    const kept = (cell, v) => { let next = v; if (field.view === 'size') next = v * (cell.now < -1 ? -1 : 1); if (field.view === 'way') next = v * (cell.now === -1 ? 0 : Math.abs(cell.now)); return next === -1 && field.view ? -2 : next; };
+    const label = make('label', { className: 'gx-row', title: field.column.replace('@', '') }, make('span', { textContent: field.label }));
+    if (field.type === 'choice') {
+      const node = make('select', { className: changed && field.view !== 'size' ? 'gx-changed' : '' }, ...field.options.map(([v, text]) => new Option(text, String(v))));
+      if (!field.options.some(([v]) => v === all[0])) node.append(new Option(String(all[0]), String(all[0])));
+      node.value = String(all[0]);
+      node.addEventListener('change', () => setMany('Movement', cells.map(c => [c.id, field.column, kept(c, Number(node.value)), c.original])));
+      label.append(node);
+    } else {
+      const node = make('input', { value: all.length > 1 ? '' : String(all[0] === -1 ? '' : all[0]), placeholder: all.length > 1 ? `${Math.min(...all)} to ${Math.max(...all)}` : 'usual', spellcheck: false, className: changed ? 'gx-changed' : '', title: 'A number, or x2, /2, +10, -=10' });
+      node.addEventListener('keydown', event => event.stopPropagation());
+      node.addEventListener('change', () => {
+        const list = cells.map(c => [c.id, field.column, worked(node.value, seen(c.now) === -1 ? 0 : seen(c.now), field), c.original, c]);
+        if (list.some(l => l[2] === null)) { editor().flash('This takes a number, or a change such as x2 or +10.', true); renderProperties(); return; }
+        setMany('Movement', list.map(([id, column, value, original, c]) => [id, column, kept(c, value), original]));
+      });
+      label.append(node);
+    }
+    return label;
+  }
+
+  // --- Several objects together ---
+  async function renderGroup(ids) {
+    const box = $('gx-properties'), token = shownFor = {}, every = new Map(editor().objects().map(o => [o.id, o])), list = ids.map(id => every.get(id)).filter(o => o && !o.flyIn && !o.piece);
+    if (box.dataset.id !== ids.join() ) box.replaceChildren(make('p', { className: 'helper', textContent: `Reading ${list.length} objects…` }));
+    const shown = list.slice(0, 400), about = plain ? await Promise.all(shown.map(o => properties(o.added ? o.source.id : o.id).catch(() => ({ columns: [] })))) : [], moving = plain ? await Promise.all(shown.map(o => movementOf(o.added ? o.source.id : o.id).catch(() => ({ fields: [] })))) : [];
+    if (shownFor !== token) return;
+    box.dataset.id = ids.join();
+    const columns = new Map();
+    shown.forEach((o, i) => about[i].columns.forEach(c => { if (c.fixed || c.type === 'text') return; const key = `${c.name}|${c.label}`; if (!columns.has(key)) columns.set(key, { ...c, on: [] }); columns.get(key).on.push([o, c]); }));
+    const field = (text, small, values, column, save) => {
+      const all = [...new Set(values)], node = make('input', { value: all.length > 1 ? '' : String(all[0]), placeholder: all.length > 1 ? `${Math.round(Math.min(...all) * 100) / 100} to ${Math.round(Math.max(...all) * 100) / 100}` : '', spellcheck: false, title: 'A number, or x2, /2, +10, -=10' }), label = make('label', { className: 'gx-row' }, make('span', { textContent: text }), node);
+      if (small) label.firstChild.append(make('small', { textContent: ` ${small}` }));
+      node.addEventListener('keydown', event => event.stopPropagation());
+      node.addEventListener('change', () => { const next = values.map(v => worked(node.value, v, column)); if (next.some(v => v === null)) { editor().flash('This takes a number, or a change such as x2 or +10, that fits every one of them.', true); return; } save(next); });
+      return label;
+    };
+    const same = [...columns.values()].filter(c => c.on.length > 1).sort((a, b) => b.on.length - a.on.length), row = c => field(c.label || c.name.replace(/^Obj_arg/, 'Argument '), c.on.length < shown.length ? `${c.on.length} of ${shown.length}` : '', c.on.map(([o, own]) => valuesOf(o.id)[own.name] ?? own.value), c, next => setMany('Properties', c.on.map(([o, own], i) => [o.id, own.name, next[i], own.value])));
+    const rails = new Map();
+    shown.forEach((o, i) => moving[i]?.fields.forEach(f => { const e = rails.get(f.label) || { ...f, ids: [], values: [] }; f.ids.forEach((id, k) => { const real = o.added && id === o.source.id ? o.id : id; if (!e.ids.includes(real)) { e.ids.push(real); e.values.push(f.values[k]); } }); rails.set(f.label, e); }));
+    const turned = (what, change) => editor().change(what, () => { for (const o of list) { const t = structuredClone(o.transform); change(t, o); editor().place(o.id, t); } });
+    const place = make('details', { open: true }, make('summary', { textContent: 'Size and turn' }));
+    if (window.sms.game === 'galaxy' || window.sms.game === 'sunshine') place.append(field('Size', 'all three ways', list.map(o => o.transform.scale[0]), { type: 'float', min: 0.01, max: 1000 }, next => turned('Size', (t, o) => { const by = next[list.indexOf(o)] / (o.transform.scale[0] || 1); t.scale = t.scale.map(v => Math.round(v * by * 1000) / 1000); })));
+    ['x', 'y', 'z'].forEach((axis, k) => { if (k === 1 || galaxy || window.sms.game !== 'sm64ds') place.append(field(`Turn ${axis}`, '', list.map(o => o.transform.rotation[k]), { type: 'float', min: -3600, max: 3600 }, next => turned('Turn', (t, o) => { t.rotation[k] = next[list.indexOf(o)]; }))); });
+    const opened = [...box.querySelectorAll('details')].map(d => d.open), extra = same.filter(c => c.label || /Rotate|Speed/.test(c.name)), rest = same.filter(c => !extra.includes(c));
+    box.replaceChildren(make('h3', { textContent: `${list.length} objects together` }), make('p', { className: 'helper', textContent: `Type a number for all of them, or a change: x2, /2, +10, -=10.${list.length > shown.length ? ' Properties are of the first 400.' : ''}` }), place,
+      ...rails.size ? [make('details', { open: true }, make('summary', { textContent: 'Movement' }), ...[...rails.values()].map(f => movementRow(f, {})))] : [],
+      ...extra.length ? [make('details', { open: true }, make('summary', { textContent: `Properties (${extra.length})` }), ...extra.map(row))] : [], ...rest.length ? [make('details', {}, make('summary', { textContent: `The rest (${rest.length})` }), ...rest.map(row))] : []);
+    if (opened.length) box.querySelectorAll('details').forEach((d, i) => { if (opened[i] !== undefined) d.open = opened[i]; });
+  }
+
+  // What the randomizer may do with one object: leave it alone, or roll one property between two numbers.
+  const challengeOf = () => editor().project.challenge || {};
+  function setChallenge(what, change) { editor().change(what, () => { const next = structuredClone(challengeOf()); change(next); editor().project.challenge = next; }); }
+  function lockRow(ids) {
+    const box = make('input', { type: 'checkbox', checked: ids.every(id => challengeOf().locked?.includes(id)) });
+    box.addEventListener('change', () => setChallenge('Lock', c => { c.locked = (c.locked || []).filter(id => !ids.includes(id)); if (box.checked) c.locked.push(...ids); }));
+    return make('label', { className: 'world-check', title: 'Modes and the randomizer pass it by' }, box, make('span', { textContent: 'Leave out of modes and randomizer' }));
+  }
+  function dice(id, column, now) {
+    const rule = challengeOf().rules?.[id]?.[column.name], button = make('button', { type: 'button', className: `gx-dice${rule ? ' gx-changed' : ''}`, textContent: rule ? `${rule[0]}…${rule[1]}` : '⚄', title: 'Roll this property with the randomizer\'s seed, between two numbers' });
+    button.addEventListener('click', event => {
+      event.preventDefault();
+      const answer = window.prompt(`Roll ${column.label || column.name} between which numbers? (such as ${Math.min(now, now * 2) || 0} to ${Math.max(now, now * 2) || 10}; empty: not at all)`, rule ? `${rule[0]} to ${rule[1]}` : '');
+      if (answer === null) return;
+      const found = answer.trim() ? /^\s*(-?\d+(?:\.\d+)?)\s*(?:to|…|\.\.|a|,|;)\s*(-?\d+(?:\.\d+)?)\s*$/i.exec(answer) : null, range = found && [Number(found[1]), Number(found[2])].sort((a, b) => a - b);
+      if (answer.trim() && (!range || range[0] < (column.min ?? -Infinity) || range[1] > (column.max ?? Infinity) || column.type === 'int' && !range.every(Number.isInteger))) { editor().flash('Write two numbers this property can hold, such as 2 to 9.', true); return; }
+      setChallenge('Roll', c => { c.rules ||= {}; const own = c.rules[id] ||= {}; if (range) own[column.name] = range; else delete own[column.name]; if (!Object.keys(own).length) delete c.rules[id]; });
+    });
+    return button;
+  }
   function setProperty(object, name, value, original) {
     editor().change('Property', () => {
       const project = editor().project;
@@ -62,11 +177,12 @@
     });
   }
   async function renderProperties() {
-    const box = $('gx-properties'), object = editor()?.selected;
+    const box = $('gx-properties'), object = editor()?.selected, many = object ? editor().selection : [];
+    if (many.length > 1) return renderGroup(many);
     if (!object || object.flyIn || object.piece) { box.replaceChildren(); shownFor = null; return; }
     const id = object.added ? object.source.id : object.id, token = shownFor = {};
-    let info;
-    try { info = await properties(id); } catch (error) { if (shownFor === token) box.replaceChildren(make('p', { className: 'helper', textContent: error.message })); return; }
+    let info, moving = { fields: [], notes: [] };
+    try { [info, moving] = await Promise.all([properties(id), plain ? movementOf(id) : moving]); } catch (error) { if (shownFor === token) box.replaceChildren(make('p', { className: 'helper', textContent: error.message })); return; }
     if (shownFor !== token || box.contains(document.activeElement) && document.activeElement !== document.body && box.dataset.id === object.id && !box.querySelector('input:focus')) return;
     const values = (object.added ? object.values : editor().project.edits[object.id]?.values) || {};
     const row = column => {
@@ -76,6 +192,7 @@
       const field = input(now, column, now !== column.value, next => setProperty(object, column.name, next, column.value));
       field.disabled = column.fixed;
       label.append(field);
+      if (!column.fixed && column.type !== 'text') label.append(dice(object.id, column, now));
       return label;
     };
     const args = info.columns.filter(c => /^Obj_arg/.test(c.name)), others = info.columns.filter(c => !/^Obj_arg/.test(c.name));
@@ -83,7 +200,12 @@
     const more = (label, list) => { const d = make('details', {}, make('summary', { textContent: `${label} (${list.length})` }), ...list.map(row)); d.open = list.some(c => c.name in values); return list.length ? [d] : []; };
     const wasOpen = [...box.querySelectorAll('details')].map(d => d.open), same = box.dataset.id === object.id;
     box.dataset.id = object.id;
-    box.replaceChildren(make('h3', { textContent: 'Properties' }), ...named.map(row), ...more('Switches, links and the rest', others), ...more('Unused arguments', spare));
+    const alike = editor().level.objects.filter(o => o.key === object.key).length, all = make('button', { type: 'button', className: 'subtle', textContent: `Select all ${alike} like it` });
+    all.addEventListener('click', () => editor().choose([object.id, ...editor().objects().filter(o => o.id !== object.id && o.key === object.key).map(o => o.id)]));
+    const zones = galaxy && object.added ? [...new Set(editor().level.zones.map(z => z.name))] : [], into = zones.length > 1 ? make('select', {}, ...zones.map(name => new Option(name, name))) : null;
+    if (into) { into.value = object.zone || editor().project.base; into.addEventListener('change', () => editor().change('Zone', () => { const own = editor().project.added.find(a => a.uid === object.id); if (into.value === editor().project.base) delete own.zone; else own.zone = into.value; })); }
+    box.replaceChildren(...moving.fields.length ? [make('h3', { textContent: 'Movement' }), ...moving.fields.map(f => movementRow(f, object)), ...moving.notes.map(text => make('p', { className: 'helper', textContent: text }))] : [],
+      make('h3', { textContent: 'Properties' }), ...alike > 1 ? [all] : [], lockRow([object.id]), ...into ? [make('label', { className: 'gx-row' }, make('span', { textContent: 'Part of the zone' }), into)] : [], ...named.map(row), ...galaxy && object.model && !object.fixed ? [make('details', { open: Boolean(editor().project.ownModels?.[object.name || object.type]) }, make('summary', { textContent: 'A model of your own' }), ...modelRows(object))] : [], ...more('Switches, links and the rest', others), ...more('Unused arguments', spare));
     if (same) box.querySelectorAll('details').forEach((d, i) => { d.open ||= wasOpen[i]; });
   }
 
@@ -126,21 +248,21 @@
     const paint = () => {
       const edits = editor().project.tables?.[entry.path] || {}, body = make('tbody');
       const reset = make('button', { className: 'subtle', textContent: 'Undo this table\'s changes', disabled: !Object.keys(edits).length });
-      table.rows.slice(0, 500).forEach((row, r) => body.append(make('tr', {}, make('th', { textContent: r }), ...columns.map(c => {
+      table.rows.slice(0, 1000).forEach((row, r) => body.append(make('tr', {}, make('th', { textContent: r }), ...columns.map(c => {
         const now = edits[r]?.[c.name] ?? row[c.name], cell = make('td');
         if (table.key.includes(c.name)) cell.textContent = now;
-        else { const field = input(now, c, now !== row[c.name], next => { store('tables', entry.path, [r, c.name], next, row[c.name]); reset.disabled = !editor().project.tables[entry.path]; field.classList.toggle('gx-changed', next !== row[c.name]); }); field.title = `was ${row[c.name]}`; field.size = Math.max(5, Math.min(26, String(now).length + 1)); cell.append(field); }
+        else { const field = input(now, c, now !== row[c.name], next => { store('tables', entry.path, [r, c.name], next, row[c.name]); reset.disabled = !editor().project.tables[entry.path]; field.classList.toggle('gx-changed', next !== row[c.name]); }); field.disabled = Boolean(c.fixed); if (c.fixed) { cell.textContent = now; return cell; } field.title = `was ${row[c.name]}`; if (field.tagName === 'INPUT') field.size = Math.max(5, Math.min(26, String(now).length + 1)); cell.append(field); }
         return cell;
       }))));
       reset.addEventListener('click', () => { const all = { ...editor().project.tables }; delete all[entry.path]; editor().change('Table', () => { editor().project.tables = all; }); paint(); });
       main.replaceChildren(make('div', { className: 'gx-table-head' }, make('strong', { textContent: entry.path }), reset),
-        make('p', { className: 'helper', textContent: `${table.rows.length} rows${table.rows.length > 500 ? ', the first 500 shown' : ''}. Rows are known by ${table.key[0] === '#' ? 'their place' : table.key.join(' and ')}.${hidden ? ` ${hidden} columns with no known name are left as they are.` : ''} Objects themselves are easier to change in the 3D view.` }),
+        make('p', { className: 'helper', textContent: `${table.rows.length} rows${table.rows.length > 1000 ? ', the first 1000 shown' : ''}. Rows are known by ${table.key[0] === '#' ? 'their place' : table.key.join(' and ')}.${columns.some(c => c.long) ? ' What stands in [ ] is an order of the game (a button, a colour, a pause): leave it as it is, or take it out.' : ''}${hidden ? ` ${hidden} columns with no known name are left as they are.` : ''} Objects themselves are easier to change in the 3D view.` }),
         make('div', { className: 'gx-grid' }, make('table', {}, make('thead', {}, make('tr', {}, make('th', { textContent: '#' }), ...columns.map(c => make('th', { textContent: c.name, title: c.type })))), body)));
     };
     paint();
   }
   $('gx-tables').addEventListener('click', async () => {
-    openDialog('Game tables', 'Find a table: camera, light, scenario, kuribo…');
+    openDialog('Game tables', galaxy ? 'Find a table: texts, music, camera, light, scenario, kuribo…' : 'Find a table: texts, music, doors…');
     let tables;
     try { tables = await window.sms.ask('tableList', editor().project.base); } catch (error) { main.replaceChildren(make('p', { textContent: error.message })); return; }
     main.replaceChildren(make('p', { className: 'helper', textContent: 'Pick a table. Its changes are saved in the level and exported with it.' }));
@@ -158,16 +280,92 @@
 
   const words = name => name.replace(/^m/, '').replace(/([a-z0-9])([A-Z])/g, '$1 $2');
   $('gx-physics').addEventListener('click', async () => {
-    openDialog('Mario\'s physics', 'Find a number: jump, gravity, speed, spin…');
+    openDialog('Physics and speeds', 'Find a number: jump, gravity, speed, spin…');
+    let who = 0;
     let fields;
-    try { fields = await window.sms.ask('physics'); } catch (error) { main.replaceChildren(make('p', { textContent: error.message })); return; }
-    list.replaceChildren(make('p', { className: 'helper', textContent: 'The numbers the game moves Mario by, under the names its source gives them. A changed one is blue; its own value is in its tip. They hold in every stage while the mod is on. Luigi has his own, which stay as they are.' }));
+    try { fields = await window.sms.ask('physics', editor().project); } catch (error) { main.replaceChildren(make('p', { textContent: error.message })); return; }
+    if (!galaxy) return showNumbers(fields);
+    const player = make('select', {}, new Option('Mario', '0'), new Option('Luigi', '1'));
+    player.addEventListener('change', () => { who = Number(player.value); onSearch(search.value.trim().toLowerCase()); });
+    list.replaceChildren(make('label', { className: 'gx-row' }, make('span', { textContent: 'Whose' }), player), make('p', { className: 'helper', textContent: 'The numbers the game moves the player by, under the names its source gives them. A changed one is blue; its own value is in its tip. They hold in every stage while the mod is on. Luigi has his own, which stay as they are.' }));
     onSearch = text => {
-      const edits = editor().project.physics || {};
+      const kept = who ? 'physics2' : 'physics', edits = editor().project[kept] || {};
       main.replaceChildren(make('div', { className: 'gx-physics' }, ...fields.filter(f => !text || `${words(f.name)} ${f.name}`.toLowerCase().includes(text)).map(f => make('div', { className: 'gx-row', title: f.name }, make('span', { textContent: words(f.name) }),
-        make('div', { className: 'gx-values' }, ...f.values.map((value, i) => { const now = edits[f.name]?.[i] ?? value; const field = input(now, { type: f.whole ? 'int' : 'float' }, now !== value, next => { store('physics', f.name, i, next, value); field.classList.toggle('gx-changed', next !== value); }); field.title = `was ${value}`; field.setAttribute('aria-label', `${words(f.name)} ${i + 1}`); return field; }))))));
+        make('div', { className: 'gx-values' }, ...(who ? f.luigi : f.values).map((value, i) => { const now = edits[f.name]?.[i] ?? value; const field = input(now, { type: f.whole ? 'int' : 'float' }, now !== value, next => { store(kept, f.name, i, next, value); field.classList.toggle('gx-changed', next !== value); }); field.title = `was ${value}`; field.setAttribute('aria-label', `${words(f.name)} ${i + 1}`); return field; }))))));
     };
     onSearch('');
+  });
+
+  // The other games' numbers: in groups when there are many (the player, each enemy, each rail).
+  function showNumbers(fields) {
+    const groups = [...new Set(fields.map(f => f.group || 'The game'))], selected = String(editor().selected?.type || '').toLowerCase(), own = selected && groups.find(g => g.startsWith('Enemy: ') && selected.includes(g.slice(7).toLowerCase()));
+    let chosen = own || groups.find(g => g === 'Mario: jump') || groups[0];
+    const paint = text => {
+      const edits = editor().project.physics || {}, found = fields.filter(f => text ? `${f.label} ${f.name} ${f.group || ''}`.toLowerCase().includes(text) : (f.group || 'The game') === chosen);
+      list.replaceChildren(make('p', { className: 'helper', textContent: groups.length > 1 ? 'The numbers of the player, of this stage\'s enemies and of its platforms\' rails, under the names the game gives them. They hold in this stage only.' : 'Speeds are times the usual: 2 is twice as fast. They hold in every stage of the game that is exported.' }), ...groups.map(g => {
+        const button = make('button', { className: `gx-table${g === chosen && !text ? ' active' : fields.some(f => (f.group || 'The game') === g && edits[f.name]) ? ' gx-changed' : ''}`, textContent: g });
+        button.addEventListener('click', () => { chosen = g; search.value = ''; paint(''); });
+        return button;
+      }));
+      main.replaceChildren(make('div', { className: 'gx-physics' }, ...found.slice(0, 400).map(f => make('div', { className: 'gx-row', title: f.name }, make('span', { textContent: text && f.group ? `${f.group}, ${f.label}` : f.label || words(f.name) }), make('div', { className: 'gx-values' }, ...f.values.map((value, i) => {
+        const now = edits[f.name]?.[i] ?? value, field = input(now, { type: f.whole ? 'int' : 'float', min: f.min, max: f.max }, now !== value, next => {
+          if (next < f.min || next > f.max) { editor().flash(`This takes a number from ${f.min} to ${f.max}.`, true); paint(search.value.trim().toLowerCase()); return; }
+          store('physics', f.name, i, next, value); field.classList.toggle('gx-changed', next !== value);
+        });
+        field.title = `was ${value}`; field.setAttribute('aria-label', f.label || f.name);
+        return field;
+      }))))), ...found.length > 400 ? [make('p', { className: 'helper', textContent: `${found.length - 400} more: search to find them.` })] : []);
+    };
+    onSearch = paint;
+    paint('');
+  }
+
+  // A model of the player's own in the place of one of the game's (Galaxy: Nebula reads .glb files).
+  function modelRows(object) {
+    const name = object.name || object.type, own = editor().project.ownModels?.[name] || {};
+    const put = (part, file) => editor().change('Model', () => {
+      const all = structuredClone(editor().project.ownModels || {}), these = { ...all[name] };
+      if (file) these[part] = file; else delete these[part];
+      if (Object.keys(these).length) all[name] = these; else delete all[name];
+      if (Object.keys(all).length) editor().project.ownModels = all; else delete editor().project.ownModels;
+    });
+    return [['look', 'What is seen'], ['solid', 'What is solid']].map(([part, label]) => {
+      const pick = make('input', { type: 'file', accept: '.glb', hidden: true }), button = make('button', { type: 'button', className: `subtle${own[part] ? ' gx-changed' : ''}`, textContent: own[part] ? own[part].name : 'Choose a .glb…' }), clear = make('button', { type: 'button', className: 'subtle', textContent: 'Undo', hidden: !own[part] });
+      button.addEventListener('click', () => pick.click());
+      clear.addEventListener('click', () => put(part, null));
+      pick.addEventListener('change', async () => {
+        const file = pick.files[0];
+        if (!file) return;
+        if (file.size > 48e6) { editor().flash('That model is too big: 48 MB at most.', true); return; }
+        const data = new Uint8Array(await file.arrayBuffer());
+        if (String.fromCharCode(...data.subarray(0, 4)) !== 'glTF') { editor().flash('This is not a .glb file.', true); return; }
+        let text = '';
+        for (let i = 0; i < data.length; i += 32768) text += String.fromCharCode(...data.subarray(i, i + 32768));
+        put(part, { name: file.name, data: btoa(text) });
+      });
+      return make('div', { className: 'gx-row', title: `Every ${name} of the game while the mod is on` }, make('span', { textContent: label }), make('div', { className: 'gx-values' }, pick, button, clear));
+    });
+  }
+
+  // SM64: import a .glb or .obj model and place it as an object with solid ground.
+  $('gx-own-model')?.addEventListener('click', async () => {
+    if (!editor()?.level) return;
+    editor().flash('Reading the model…');
+    let imported;
+    try { imported = await window.sms.pickOwnModel(); } catch (error) { editor().flash(error.message || String(error), true); return; }
+    if (!imported) return;
+    const { id, model } = imported, base = editor().selected?.transform?.position || editor().level.start?.position || [0, 0, 0];
+    const uid = `own-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    editor().change('Add a model', () => {
+      editor().project.added.push({
+        uid, key: `own:${id}`, source: { scene: editor().project.base, id: `own|${id}`, fresh: true },
+        type: 'OwnModel', variant: 'Model of your own', label: model.label, category: 'interactive',
+        model: `own|${id}`, note: 'Display list and solid ground added to the course.',
+        transform: { position: base.map(Math.round), rotation: [0, 0, 0], scale: [1, 1, 1] },
+      });
+    });
+    editor().choose([uid]);
+    editor().flash(`Added ${model.label}. Move or rotate it, and adjust Solid / Size / Ground in Properties.`);
   });
 
   window.smsGalaxy = { plain, hides, standing, carried, inspect, star: () => star };

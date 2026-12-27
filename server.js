@@ -5,6 +5,7 @@ const { encode } = require('./public/wire.js');
 const { page, editorScript } = require('./page');
 const { Galaxy, modId } = require('./galaxy');
 const { play } = require('./play');
+const challenge = require('./challenge'), { Own } = require('./own');
 const dolphin = require('./dolphin'), emulator = require('./emulator');
 
 const LOCAL = path.join(__dirname, '.local');
@@ -24,29 +25,31 @@ const leftOut = list => list?.length ? ` Left out, for Galaxy 1's engine has not
 
 // The games' libraries, each opened when it is first asked for.
 function createLibrary(config) {
-  const games = {}, cache = path.join(config.home, 'cache');
+  const games = {}, cache = path.join(config.home, 'cache'), own = new Own({ folder: path.join(config.home, 'own'), launcher: config.launcher });
   const open = {
-    galaxy: () => { if (!config.galaxyFiles) throw new Error('Set galaxyFiles in .local/settings.json to the folder with the extracted StageData and ObjectData.'); return new Galaxy({ launcher: config.launcher, files: config.galaxyFiles, files2: config.galaxy2Files, nebulaSource: config.nebulaSource, nebulaInstall: config.nebulaInstall, cache }); },
+    galaxy: () => { if (!config.galaxyFiles) throw new Error('Set galaxyFiles in .local/settings.json to the folder with the extracted StageData and ObjectData.'); return new Galaxy({ launcher: config.launcher, files: config.galaxyFiles, files2: config.galaxy2Files, nebulaSource: config.nebulaSource, nebulaInstall: config.nebulaInstall, nebulaPak: config.nebulaPak, cache }); },
     sunshine: () => { if (!config.sunshineDisc) throw new Error('Set sunshineDisc in .local/settings.json to your Super Mario Sunshine disc image.'); const { Sunshine } = require('./sunshine'); fs.mkdirSync(cache, { recursive: true }); return new Sunshine({ launcher: config.launcher, disc: config.sunshineDisc, cache }); },
-    sm64: () => { if (!config.sm64Rom) throw new Error('Set sm64Rom in .local/settings.json to your own Super Mario 64 ROM.'); const { Sm64 } = require('./sm64'); return new Sm64({ rom: config.sm64Rom, source: config.sm64Source }); },
+    sm64: () => { if (!config.sm64Rom) throw new Error('Set sm64Rom in .local/settings.json to your own Super Mario 64 ROM.'); const { Sm64 } = require('./sm64'); return new Sm64({ rom: config.sm64Rom, source: config.sm64Source, own }); },
     sm64ds: () => { if (!config.sm64dsRom) throw new Error('Set sm64dsRom in .local/settings.json to your own Super Mario 64 DS ROM.'); const { Sm64ds } = require('./sm64ds'); return new Sm64ds({ rom: config.sm64dsRom }); },
   };
-  return Object.assign(game => games[game] ||= open[game](), { open });
+  return Object.assign(game => games[game] ||= open[game](), { open, own });
 }
 function checked(lib, game, input) {
   if (!input || input.format !== 'sms-world') throw new Error('This is not a level of this editor.');
   if ((input.game || 'sunshine') !== game) throw new Error(`This level is for Super Mario ${{ galaxy: 'Galaxy', sm64: '64', sm64ds: '64 DS' }[input.game] || 'Sunshine'}.`);
-  if (game === 'sunshine') return lib.clean(input);
+  const kept = challenge.clean(input.challenge), { challenge: _, ...rest } = input;
+  if (game === 'sunshine') return { ...lib.clean(rest), ...kept && { challenge: kept } };
   lib.known(input.base);
-  return { ...input, name: String(input.name || 'My level').slice(0, 60) };
+  return { ...rest, ...kept && { challenge: kept }, name: String(input.name || 'My level').slice(0, 60) };
 }
 
 function createApp(config) {
-  const lib = createLibrary(config), { open } = lib, exports = path.join(config.home, 'exports');
+  const lib = createLibrary(config), { open, own } = lib, exports = path.join(config.home, 'exports');
   const code = path.join(config.home, 'editor_mod.dll');
   const levelsDir = game => path.join(config.home, 'levels', game);
   const levelFile = (game, file) => { const at = path.resolve(String(file || '')); if (path.dirname(at) !== path.resolve(levelsDir(game)) || !at.endsWith('.json')) throw new Error('That level is not in the editor\'s folder.'); return at; };
   const check = (game, input) => checked(lib(game), game, input);
+  const worked = (game, input) => challenge.apply(check(game, input), lib(game)).project;  // with its modes and randomizer in it
 
   // What the page may ask for, by game: the launcher's own calls, and Galaxy's tables and physics.
   const calls = {
@@ -55,7 +58,14 @@ function createApp(config) {
     budget: (g, p, episode) => g !== 'sunshine' ? {} : lib(g).budget(p, episode),
     textures: (g, base, list) => g !== 'sunshine' ? [] : lib(g).textures(base, list), models: (g, base, list) => g !== 'sunshine' ? [] : lib(g).models(base, list),
     retexturable: (g, ref) => g !== 'sunshine' ? [] : lib(g).retexturable(ref), stagePlan: (g, p) => g !== 'sunshine' ? { room: null, stages: [] } : lib(g).stagePlan(p),
-    properties: (g, id) => lib(g).properties(id), tableList: (g, scene) => lib('galaxy').tableList(scene), table: (g, at) => lib('galaxy').gameTable(at), physics: () => lib('galaxy').facts.physics,
+    movement: (g, id) => lib(g).movement?.(id) || { fields: [], notes: [] },
+    offers: (g, input) => challenge.offers(check(g, input), lib(g)),
+    challenge: (g, input) => challenge.apply(check(g, input), lib(g)),
+    code: (g, input) => challenge.toCode(g, input.base, input.challenge),
+    fromCode: (g, text) => challenge.fromCode(text),
+    properties: (g, id) => lib(g).properties(id), tableList: (g, scene) => lib(g).tableList(scene), table: (g, at) => lib(g).gameTable(at), physics: (g, project) => g === 'galaxy' ? lib(g).facts.physics : lib(g).physics(project?.base, project),
+    ownPictures: (_g, text, name) => own.pictures(text, name),
+    ownImport: (_g, text, name, pictures) => { const model = own.read(text, name, pictures), id = own.put(Buffer.from(JSON.stringify(model))); return { id, model }; },
     save(g, input) {
       const { file: _, ...project } = check(g, input);
       fs.mkdirSync(levelsDir(g), { recursive: true });
@@ -73,29 +83,30 @@ function createApp(config) {
         try { const p = JSON.parse(fs.readFileSync(file, 'utf8')); return [{ file, name: p.name, base: p.base, savedAt: p.savedAt }]; } catch (_) { return []; }
       }).sort((a, b) => String(b.savedAt).localeCompare(String(a.savedAt)));
     },
-    open: (g, file) => { const at = levelFile(g, file); return { ...check(g, JSON.parse(fs.readFileSync(at, 'utf8'))), file: at }; },
-    import: (g, project) => { const { file: _, ...rest } = check(g, project); return rest; },
+    open: (g, file) => { const at = levelFile(g, file); return { ...check(g, own.unpack(JSON.parse(fs.readFileSync(at, 'utf8')))), file: at }; },
+    import: (g, project) => { const { file: _, ...rest } = check(g, own.unpack(project)); return rest; },
     delete: (g, file) => { fs.rmSync(levelFile(g, file), { force: true }); },
     export(g, input, kind) {
       const { file: _, ...project } = check(g, input);
       fs.mkdirSync(exports, { recursive: true });
-      if (kind === 'project') { const at = free(n => path.join(exports, `${slug(project.name)}${n}.json`)); fs.writeFileSync(at, JSON.stringify(project, null, 1)); return { file: at, message: `Exported ${at}` }; }
+      if (kind === 'project') { const at = free(n => path.join(exports, `${slug(project.name)}${n}.json`)); fs.writeFileSync(at, JSON.stringify(own.pack(project), null, 1)); return { file: at, message: `Exported ${at}` }; }
+      const made = worked(g, project);
       if (g === 'galaxy') {
-        const built = lib(g).buildMod(project, free(n => path.join(exports, `${modId(project.name)}${n}`)), { code });
-        return { file: built.folder, message: `Exported ${built.folder} (${built.tables} tables, ${built.numbers} of Mario's numbers). Copy it to Nebula's mods folder and turn it on.${leftOut(built.left)}${built.brought ? ' It holds files of your Galaxy 2 disc: keep it to yourself.' : ''}` };
+        const built = lib(g).buildMod(made, free(n => path.join(exports, `${modId(project.name)}${n}`)), { code });
+        return { file: built.folder, message: `Exported ${built.folder} (${built.tables} tables, ${built.numbers} of the player's numbers). Copy it to Nebula's mods folder and turn it on.${leftOut(built.left)}${built.brought ? ' It holds files of your Galaxy 2 disc: keep it to yourself.' : ''}` };
       }
-      const { name, data } = lib(g).file(project, kind), dir = free(n => path.join(exports, `${slug(project.name)}${n}`));
+      const { name, data } = lib(g).file(made, kind), dir = free(n => path.join(exports, `${slug(project.name)}${n}`));
       fs.mkdirSync(dir);
       fs.writeFileSync(path.join(dir, name), data);
       return { file: path.join(dir, name), message: `Exported ${path.join(dir, name)}` };
     },
     async play(g, input, scenario, character) {
-      if (g === 'sunshine') return dolphin.play({ dolphin: config.dolphin, owner: config.dolphinFolder, root: path.join(config.home, 'play-sunshine'), ...lib(g).playable(check(g, input)) });
+      if (g === 'sunshine') return dolphin.play({ dolphin: config.dolphin, owner: config.dolphinFolder, root: path.join(config.home, 'play-sunshine'), ...lib(g).playable(worked(g, input)) });
       if (g === 'sm64' || g === 'sm64ds') {
-        const program = g === 'sm64' ? config.mupen64plus : config.desmume, rom = lib(g).build(check(g, input), { play: { star: scenario, character } });
+        const program = g === 'sm64' ? config.mupen64plus : config.desmume, rom = lib(g).build(worked(g, input), { play: { star: scenario, character } });
         return emulator[g === 'sm64' ? 'playN64' : 'playDs']({ program, root: path.join(config.home, `play-${g}`), rom });
       }
-      const project = check(g, input), galaxy = lib(g);
+      const project = worked(g, input), galaxy = lib(g);
       if (!galaxy.isGalaxy(project.base)) throw new Error('A zone is part of a galaxy: open the galaxy it is in to play it.');
       const started = await play({ id: modId(project.name), install: config.nebulaInstall, pak: config.nebulaPak, importer: path.join(config.home, 'importer.exe'), library: config.library, root: path.join(config.home, 'play'), build: folder => galaxy.buildMod(project, folder, { code, play: { stage: project.base, scenario: Number.isInteger(scenario) && scenario > 0 ? scenario : 1, character } }) });
       return { ...started, message: started.message + leftOut(started.left) };

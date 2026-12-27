@@ -1,7 +1,9 @@
 /* The level editor's mod code: sets Mario's numbers and, for Play, starts the game in the edited stage.
    The editor writes the settings into its copy of this library, in the space `settings` keeps for them:
      stage NAME SCENARIO [Luigi]
-     number FIELD INDEX VALUE        (VALUE with six decimals)
+     number FIELD INDEX VALUE        (Mario's; VALUE with six decimals)
+     luigi FIELD INDEX VALUE
+     music STAGE OTHER               (STAGE plays the song of OTHER)
    Built without a C runtime; see build-mod.bat. */
 #include <stdint.h>
 #include <luma.h>
@@ -18,6 +20,7 @@ __declspec(dllexport) struct { char mark[16]; char text[SETTINGS_ROOM]; char end
 static char stage[64];
 static int32_t scenario = 1;
 static uint8_t mario = 1; /* who plays: Mario, or Luigi */
+static char music_of[64], music_from[64];
 static int phase = 0; /* 0 wait for the title, 1 making a save, 2 loading it, 3 in the stage, 4 nothing to start */
 static uint64_t frames = 0;
 
@@ -54,17 +57,20 @@ static void read_settings(void) {
             scenario = (int32_t)number(b);
             p = word(p, end, c, sizeof(c));
             mario = !same(c, "Luigi");
-        } else if (same(kind, "number")) {
+        } else if (same(kind, "music")) {
+            p = word(p, end, music_of, sizeof(music_of));
+            p = word(p, end, music_from, sizeof(music_from));
+        } else if (same(kind, "number") || same(kind, "luigi")) {
             p = word(p, end, a, sizeof(a));
             p = word(p, end, b, sizeof(b));
             p = word(p, end, c, sizeof(c));
-            int32_t who = 0, index = (int32_t)number(b);
+            int32_t who = same(kind, "luigi"), index = (int32_t)number(b);
             const char* name = a;
             float value = (float)number(c);
             uint8_t done = 0;
             void* args[5] = {0, &who, (void*)&name, &index, &value};
             fn_constant->invoke(args, &done);
-            if (!done) core->log(self_mod, "level editor: the game refused a number of Mario's");
+            if (!done) core->log(self_mod, "level editor: the game refused a number of the player's");
         }
         while (p < end && *p != '\n') p++;
         p++;
@@ -158,6 +164,25 @@ static int32_t on_find_watcher(LumaCall* call, void* user) {
     return 1;
 }
 
+/* A stage given another's song starts that one, and the places in it that would change the song leave it. */
+static int32_t on_music(LumaCall* call, void* user) {
+    static const char* other = music_from;
+    static int32_t any = 1;
+    const char** name = (const char**)call->args[2];
+    (void)user;
+    if (!music_of[0] || !*name || !same(*name, music_of)) return 0;
+    *name = other;
+    *(int32_t*)call->args[3] = any;
+    return 0;
+}
+static int32_t on_music_place(LumaCall* call, void* user) {
+    const char* now = 0;
+    (void)call; (void)user;
+    if (!music_of[0]) return 0;
+    fn_stage_name->invoke(0, &now);
+    return now && same(now, music_of);
+}
+
 static int32_t start(const LumaCore* given, const LumaMod* mod) {
     core = given;
     self_mod = mod;
@@ -181,6 +206,8 @@ static const LumaImport imports[] = {
     LUMA_HOOK_ON("MR::isInClipArea", "bool(const Vec3f &, f32)", LUMA_BEFORE, on_clip_area),
     LUMA_HOOK_ON("StageSwitchCtrl::isOnSwitchAppear", "bool() const", LUMA_BEFORE, on_appear_switch),
     LUMA_HOOK_ON("SwitchWatcherHolder::findSwitchWatcher", "SwitchWatcher *(const StageSwitchCtrl *)", LUMA_BEFORE, on_find_watcher),
+    LUMA_HOOK_ON("MR::startStageBGMFromStageName", "SoundHandle *(const char *, const char *, s32)", LUMA_BEFORE, on_music),
+    LUMA_HOOK_ON("ChangeBgmCube::movement", "void()", LUMA_BEFORE, on_music_place),
     LUMA_HOOK_ON("GameSystem::update", "void()", LUMA_AFTER, on_frame),
     LUMA_HOOK_ON("MR::getJapaneseObjectName", "const char *(const char *)", LUMA_BEFORE, on_object),
 };

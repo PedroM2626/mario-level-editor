@@ -13,7 +13,7 @@ const CHANGES = [
   ['model: object.model, note: object.note, transform: t };', 'model: object.model, note: object.note, ...window.smsGalaxy.carried(object, project), transform: t };'],
   // Galaxy's projects have table and physics changes
   ["retextures: {}, wires: [], sun: '' };", "retextures: {}, wires: [], sun: '', ...(levels.game === 'galaxy' ? { game: 'galaxy', tables: {}, physics: {} } : window.smsGalaxy.plain ? { game: levels.game } : {}) };"],
-  ["project.wires = []; project.sun = '';", "project.wires = []; project.sun = ''; if (levels.game === 'galaxy') { project.tables = {}; project.physics = {}; }"],
+  ["project.wires = []; project.sun = '';", "project.wires = []; project.sun = ''; delete project.challenge; if (levels.game === 'galaxy') { project.tables = {}; project.physics = {}; } else { delete project.tables; delete project.physics; } delete project.physics2; delete project.ownModels;"],
   // what the Show menu and the star filter leave out
   ['if (hiddenIds().has(object.id)) return false;', 'if (hiddenIds().has(object.id) || window.smsGalaxy.hides(object)) return false;'],
   ['const every = objects().filter(object => object.transform), all', 'const every = objects().filter(object => object.transform && !window.smsGalaxy.hides(object)), all'],
@@ -31,6 +31,9 @@ const CHANGES = [
 const EXPORTS = `
 window.smsEditor = {
   get level() { return level; }, get levels() { return levels; }, get project() { return project; }, get dirty() { return dirty; }, get selected() { return selected && level ? objectById(selected) : null; },
+  get selection() { return selectedIds(); }, objects: () => objects(),
+  choose(ids) { const all = ids.filter(id => objectById(id)); selected = all[0] || null; group = all.slice(1); syncHelp(); syncScene(); renderOutline(); renderInspector(); },
+  place(id, transform) { setTransform(id, transform); },
   change, flash, refresh() { syncScene(); renderOutline(); },
 };
 `;
@@ -44,12 +47,14 @@ function editorScript(source) {
   return out + EXPORTS;
 }
 
-const GALAXY_TOOLS = `<label class="world-level-picker gx-who"><span>Play as</span><select id="gx-character" aria-label="Who plays"><option>Mario</option><option>Luigi</option><option>Wario</option><option>Yoshi</option></select></label>
-<div class="gx-tools gx-only">
-  <label class="world-level-picker"><span>Star</span><select id="gx-star" aria-label="Show the layers of one star"></select></label>
+const GALAXY_TOOLS = `<button id="gx-challenge" class="subtle" title="Modes for the whole stage, and a randomizer with a seed">Modes and randomizer</button>
+<button id="gx-own-model" class="subtle gx-sm64" title="Import a .glb or .obj model with solid ground into this course">Add .glb/.obj</button>
+<label class="world-level-picker gx-who"><span>Play as</span><select id="gx-character" aria-label="Who plays"><option>Mario</option><option>Luigi</option><option>Wario</option><option>Yoshi</option></select></label>
+<div class="gx-tools">
+  <label class="world-level-picker gx-only"><span>Star</span><select id="gx-star" aria-label="Show the layers of one star"></select></label>
   <button id="gx-show" class="subtle gx-galaxy" popovertarget="gx-show-menu">Show</button>
-  <button id="gx-tables" class="subtle gx-galaxy" title="Every table of this stage and of the whole game: stars, cameras, lights, rails, object settings">Tables</button>
-  <button id="gx-physics" class="subtle gx-galaxy" title="Mario's own numbers: jumps, speeds, gravity">Mario's physics</button>
+  <button id="gx-tables" class="subtle" title="Texts, music, doors and every other table of this stage and of the whole game">Tables</button>
+  <button id="gx-physics" class="subtle" title="The player's own numbers (jumps, speeds, gravity), and how fast the game's things go">Physics and speeds</button>
   <div id="gx-show-menu" class="world-menu" popover></div>
 </div>`;
 const PROPERTIES = '<div id="gx-properties" class="gx-only"></div>';
@@ -71,6 +76,6 @@ function page(launcher) {
 <link rel="stylesheet" href="/src/style.css"><link rel="stylesheet" href="/public/editor.css"></head><body>
 <header class="gx-header"><strong>Mario level editor</strong><div class="gx-games" role="group" aria-label="Game"><button data-game="galaxy">Super Mario Galaxy</button><button data-game="sunshine">Super Mario Sunshine</button><button data-game="sm64">Super Mario 64</button><button data-game="sm64ds">Super Mario 64 DS</button></div><span id="gx-notice"></span></header>
 <main>${section.replace(' hidden>', '>')}</main>${DIALOG}
-<script src="/public/wire.js"></script><script src="/public/shim.js"></script><script src="/src/world-build.js"></script><script src="/public/galaxy-panel.js"></script><script type="module" src="/src/world-editor.js"></script></body></html>`;
+<script src="/public/wire.js"></script><script src="/public/shim.js"></script><script src="/src/world-build.js"></script><script src="/public/galaxy-panel.js"></script><script src="/public/challenge-panel.js"></script><script type="module" src="/src/world-editor.js"></script></body></html>`;
 }
 module.exports = { page, editorScript };

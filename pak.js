@@ -1,6 +1,6 @@
 'use strict';
-// Nebula's asset store (game.pak): its index read, and files of other stores added to one. The form is the
-// one crates/nebula-import/src/cook/store.rs of Nebula 2.0.0 describes; another version is refused.
+// Nebula's asset store (game.pak): its index read, single files read, and files of other stores added to one. The form
+// is the one crates/nebula-import/src/cook/store.rs of Nebula 2.0.0 describes; another version is refused.
 const fs = require('fs');
 
 const HEADER = 64, VERSIONED = 'NBSTORE\0', ALIGN = 4096;
@@ -91,4 +91,27 @@ function addStores(target, stores, folder) {
     return added;
   } finally { fs.closeSync(fd); }
 }
-module.exports = { readIndex, writeIndex, addStores, pathHash };
+
+// Reads single files out of Nebula's own copy of the game (game.pak), e.g. messages not in extracted folders.
+const START = 0xcbf29ce484222325n, PRIME = 0x100000001b3n, MASK = (1n << 64n) - 1n;
+const hash64 = text => [...Buffer.from(text.toLowerCase())].reduce((h, c) => (h ^ BigInt(c)) * PRIME & MASK, START);
+
+function readPak(file, wanted) {
+  const handle = fs.openSync(file, 'r'), out = new Map();
+  try {
+    const get = (at, size) => { const data = Buffer.alloc(size); if (fs.readSync(handle, data, 0, size, Number(at)) !== size) throw new Error(`${file} is cut short.`); return data; };
+    const head = get(0, HEADER);
+    if (head.toString('latin1', 0, 7) !== 'NBSTORE') throw new Error(`${file} is not Nebula's copy of the game.`);
+    const count = head.readUInt32LE(12), nodes = head.readBigUInt64LE(16), hashes = get(head.readBigUInt64LE(24), count * 16);
+    for (const name of wanted) {
+      const key = hash64(name);
+      let low = 0, high = count - 1;
+      while (low < high) { const mid = low + high >> 1; if (hashes.readBigUInt64LE(mid * 16) < key) low = mid + 1; else high = mid; }
+      if (hashes.readBigUInt64LE(low * 16) !== key) continue;
+      const node = get(nodes + BigInt(hashes.readUInt32LE(low * 16 + 8) * 40), 40);
+      if (!(node.readUInt32LE(24) & 1)) out.set(name, get(node.readBigUInt64LE(0), Number(node.readBigUInt64LE(8))));
+    }
+  } finally { fs.closeSync(handle); }
+  return out;
+}
+module.exports = { readIndex, writeIndex, addStores, pathHash, readPak };

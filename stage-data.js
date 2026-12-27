@@ -5,6 +5,7 @@
 // the game: keep them to yourself.
 const fs = require('fs'), path = require('path');
 const { createLibrary, settings, checked } = require('./server');
+const challenge = require('./challenge');
 
 // { files: Map(name in the folder → data), stage: what tells the stage in the game's own terms, notes }
 function stageData(lib, game, project) {
@@ -22,7 +23,7 @@ function changes(lib, game, project) {
 }
 
 function write(input, folder, config = settings()) {
-  const game = input.game || 'sunshine', lib = createLibrary(config)(game), project = checked(lib, game, input), made = stageData(lib, game, project);
+  const game = input.game || 'sunshine', lib = createLibrary(config)(game), project = challenge.apply(checked(lib, game, input), lib).project, made = stageData(lib, game, project);
   fs.mkdirSync(folder, { recursive: true });
   for (const [name, data] of made.files) { const at = path.join(folder, name); fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, data); }
   const out = { format: 'level-editor-stage', version: 1, game, base: project.base, name: project.name, files: [...made.files.keys()], stage: made.stage, notes: made.notes, changes: changes(lib, game, project),

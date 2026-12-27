@@ -1,0 +1,220 @@
+'use strict';
+// Unit tests for challenge modes, reproducible randomizer, tables, texts, game physics/speed patches,
+// custom models + SM64 collision, and pak.readPak.
+const test = require('node:test'), assert = require('node:assert/strict'), fs = require('fs'), os = require('os'), path = require('path');
+const challenge = require('../challenge');
+const { changesOf, int } = require('../tables');
+const texts = require('../texts');
+const sm64Code = require('../sm64-code');
+const sm64dsCode = require('../sm64ds-code');
+const sunshineCode = require('../sunshine-code');
+const { Own, standing, resized, columns, told } = require('../own');
+const sm64Own = require('../sm64-own');
+const pak = require('../pak');
+
+// --- Challenge modes & reproducible randomizer ---
+function fakeLib() {
+  const objects = [
+    { id: 'stage|obj|0', type: 'Kuribo', category: 'enemies', label: 'Goomba', key: 'obj:Kuribo', transform: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] } },
+    { id: 'stage|obj|1', type: 'Kuribo', category: 'enemies', label: 'Goomba 2', key: 'obj:Kuribo', transform: { position: [500, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] } },
+    { id: 'stage|obj|2', type: 'Coin', category: 'items', label: 'Coin', key: 'obj:Coin', transform: { position: [100, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] } },
+    { id: 'stage|obj|3', type: 'KinokoOneUp', category: 'items', label: '1-Up Mushroom', key: 'obj:KinokoOneUp', transform: { position: [200, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] } },
+    { id: 'stage|plat|0', type: 'RailMoveObj', category: 'interactive', label: 'Platform', key: 'obj:RailMoveObj', transform: { position: [0, 100, 0], rotation: [0, 0, 0], scale: [1, 1, 1] } },
+  ];
+  return {
+    load: () => ({ scene: 'TestStage', objects }),
+    platform: o => o.type === 'RailMoveObj',
+    knobs: () => [
+      { at: { edit: 'stage|rail|0' }, column: 'point_arg0', kind: 'platform', value: 10, whole: true, min: 1, max: 100, name: 'Platform', what: 'speed', like: 'stage|rail|0', owners: ['stage|plat|0'] },
+      { at: { edit: 'stage|rail|0' }, column: '@direction', kind: 'direction', value: 1, name: 'Platform', what: 'direction', like: 'stage|rail|0', owners: ['stage|plat|0'] },
+      { at: { edit: 'stage|plat|0' }, column: 'RotateSpeed', kind: 'spin', value: 50, whole: true, min: -500, max: 500, signed: true, name: 'Platform', what: 'spin', like: 'stage|plat|0' },
+      { at: { physics: 'gravity', index: 0 }, column: 'gravity', kind: 'gravity', value: 4, min: 0.5, max: 20, name: 'Gravity', what: 'value', like: 'player|gravity' },
+    ],
+  };
+}
+
+test('challenge: deterministic roll and share-code roundtrip', () => {
+  assert.strictEqual(challenge.roll('seed-42', 'obj', 'speed'), challenge.roll('seed-42', 'obj', 'speed'));
+  assert.notStrictEqual(challenge.roll('seed-42', 'obj', 'speed'), challenge.roll('seed-43', 'obj', 'speed'));
+  const ch = challenge.clean({
+    modes: { platforms: 3, reverse: true, gravity: 0.5, noCoins: true },
+    random: { seed: 'sweet-fast', level: 'hard', what: ['platforms', 'spins', 'direction'] },
+    locked: ['stage|obj|0'],
+    rules: { 'stage|plat|0': { RotateSpeed: [10, 200] } },
+  });
+  const code = challenge.toCode('galaxy', 'BeltConveyerExGalaxy', ch);
+  assert.ok(code.startsWith('MLC1-'));
+  const back = challenge.fromCode(code);
+  assert.strictEqual(back.game, 'galaxy');
+  assert.strictEqual(back.base, 'BeltConveyerExGalaxy');
+  assert.deepStrictEqual(back.challenge, ch);
+  assert.throws(() => challenge.fromCode('INVALID-CODE'), /code/i);
+});
+
+test('challenge: modes, locks, direction reversal, and reproducible randomizer', () => {
+  const lib = fakeLib();
+  const base = { format: 'sms-world', game: 'galaxy', name: 'Test', base: 'TestStage', edits: {}, added: [], physics: {} };
+  // Modes: 3x platform speed, reverse direction, reverse spin, 0.5x gravity, noCoins, locked enemy stays
+  const m = challenge.apply({ ...base, challenge: { modes: { platforms: 3, reverse: true, reverseSpins: true, gravity: 0.5, noCoins: true, noEnemies: true }, locked: ['stage|obj|0'] } }, lib);
+  assert.strictEqual(m.project.edits['stage|rail|0'].values.point_arg0, 30);
+  assert.strictEqual(m.project.edits['stage|rail|0'].values['@direction'], -1);
+  assert.strictEqual(m.project.edits['stage|plat|0'].values.RotateSpeed, -50);
+  assert.strictEqual(m.project.physics.gravity[0], 2);
+  assert.strictEqual(m.project.edits['stage|obj|2'].removed, true);
+  assert.strictEqual(m.project.edits['stage|obj|0'], undefined); // locked!
+  assert.strictEqual(m.project.edits['stage|obj|1'].removed, true);
+
+  // Reproducible randomizer: same seed -> identical output
+  const r1 = challenge.apply({ ...base, challenge: { random: { seed: 'repro-1', level: 'chaos', what: ['platforms', 'spins', 'direction', 'player', 'size', 'place'] } } }, lib);
+  const r2 = challenge.apply({ ...base, challenge: { random: { seed: 'repro-1', level: 'chaos', what: ['platforms', 'spins', 'direction', 'player', 'size', 'place'] } } }, lib);
+  assert.deepStrictEqual(r1.project, r2.project);
+  assert.ok(r1.changes.length > 0);
+  const off = challenge.offers(base, lib);
+  assert.ok(off.modes.find(x => x.id === 'platforms').count === 1);
+  assert.ok(off.modes.find(x => x.id === 'noCoins').count === 1);
+});
+
+// --- Tables validation ---
+test('tables: changesOf validates bounds, fixed columns, and changed cells', () => {
+  const table = { path: 'stage/music', columns: [int('song', 0, 50), int('id', 0, 10, { fixed: true }), { name: 'text', type: 'text' }], rows: [{ song: 5, id: 1, text: 'Hi' }] };
+  const changes = changesOf({ 'stage/music': { 0: { song: 12, text: 'Hello' } } }, () => table);
+  assert.strictEqual(changes.length, 2);
+  assert.strictEqual(changes[0].value, 12);
+  assert.strictEqual(changesOf({ 'stage/music': { 0: { song: 5 } } }, () => table).length, 0);
+  assert.throws(() => changesOf({ 'stage/music': { 0: { id: 2 } } }, () => table), /no id to change/);
+  assert.throws(() => changesOf({ 'stage/music': { 0: { song: 99 } } }, () => table), /cannot be 99/);
+  assert.throws(() => changesOf({ 'stage/music': { 0: { song: 1.5 } } }, () => table), /cannot be 1.5/);
+});
+
+// --- Texts encoding/decoding ---
+test('texts: N64 and DS letter tables roundtrip with control tokens', () => {
+  const n64 = texts.writeLetters(texts.N64, 'Hello [A]!\n100%');
+  assert.strictEqual(texts.readLetters(texts.N64, n64, 0), 'Hello [A]!\n100%');
+  const ds = texts.writeLetters(texts.DS, 'Star 1[#FE02]!');
+  assert.strictEqual(texts.readLetters(texts.DS, ds, 0), 'Star 1[#FE02]!');
+  assert.strictEqual(texts.bankLine('It’s “ok” [#1A05000001]'), 'It\'s "ok" \x1a\x05\x00\x00\x01');
+  assert.throws(() => texts.writeLetters(texts.N64, '€'), /no letter/);
+});
+
+// --- SM64 and SM64 DS code patches ---
+test('sm64-code: fields and binary patches for physics and pace', () => {
+  const fields = sm64Code.fields();
+  assert.ok(fields.some(f => f.name === 'jump'));
+  assert.ok(fields.some(f => f.name === 'groundPace'));
+  const rom = Buffer.alloc(0x800000);
+  // Pace routine patches (no LUI dependency)
+  const pacePatches = sm64Code.patches(rom, { groundPace: { 0: 3 }, enemyPace: { 0: 0.5 } });
+  assert.ok(pacePatches.length > 20);
+  assert.strictEqual(sm64Code.patches(rom, {}).length, 0);
+  assert.throws(() => sm64Code.patches(rom, { groundPace: { 0: 99 } }), /cannot be/);
+  // Refuses wrong ROM program word for physics numbers
+  assert.throws(() => sm64Code.patches(rom, { jump: { 0: 60 } }), /not as expected/);
+});
+
+test('sm64ds-code: fields and ARM patches for physics and pace', () => {
+  const fields = sm64dsCode.fields();
+  assert.ok(fields.some(f => f.name === 'gravity'));
+  assert.ok(fields.some(f => f.name === 'groundPace'));
+  const kinds = new Uint8Array(600);
+  kinds[10] = 1; kinds[20] = 2;
+  const res = sm64dsCode.patches({ gravity: { 0: 0.5 }, groundPace: { 0: 2 }, enemyPace: { 0: 0.5 } }, kinds, () => 0);
+  assert.ok(res.program.length > 10);
+  assert.deepStrictEqual(sm64dsCode.patches({}, kinds, () => 0), { program: [], players: [] });
+  assert.throws(() => sm64dsCode.patches({ enemyPace: { 0: 50 } }, kinds, () => 0), /cannot be/);
+});
+
+// --- Sunshine .prm and .ral patching ---
+test('sunshine-code: reads and patches .prm numbers and .ral rail speeds', () => {
+  // Build a minimal valid Sunshine .prm binary: 1 entry ('mJumpForce', f32 = 42.0)
+  const name = Buffer.from('mJumpForce');
+  const prm = Buffer.alloc(4 + 8 + name.length + 4);
+  prm.writeUInt32BE(1, 0);
+  prm.writeUInt16BE(0, 4); // hash
+  prm.writeUInt16BE(name.length, 6);
+  name.copy(prm, 8);
+  prm.writeUInt32BE(4, 8 + name.length);
+  prm.writeFloatBE(42, 12 + name.length);
+
+  // Build a minimal .ral binary: 1 graph header (12 bytes) + zero terminator (12 bytes) + 1 node (0x44 bytes) + name
+  const railName = Buffer.from('LiftRail\0');
+  const nodeAt = 24, nameAt = nodeAt + 0x44;
+  const ral = Buffer.alloc(nameAt + railName.length);
+  ral.writeUInt32BE(1, 0);      // count
+  ral.writeUInt32BE(nameAt, 4); // name offset
+  ral.writeUInt32BE(nodeAt, 8); // points offset
+  ral.writeUInt32BE(0x800, nodeAt + 8);  // WAITS flag
+  ral.writeUInt16BE(30, nodeAt + 12);    // wait
+  ral.writeUInt16BE(10, nodeAt + 14);    // speed
+  railName.copy(ral, nameAt);
+
+  const common = new Map([['mario/jump.prm', prm]]);
+  const stage = new Map([['map/scene.ral', ral]]);
+  const fields = sunshineCode.fields({ common, stage, types: [] });
+  const jumpField = fields.find(f => f.name === 'mario/jump.prm|mJumpForce');
+  const railSpeed = fields.find(f => f.name === 'rail|LiftRail|0|speed');
+  const railWait = fields.find(f => f.name === 'rail|LiftRail|0|wait');
+  assert.ok(jumpField && railSpeed && railWait);
+  assert.strictEqual(jumpField.kind, 'jump');
+  assert.strictEqual(railSpeed.kind, 'platform');
+  assert.strictEqual(railWait.kind, 'wait');
+  const out = sunshineCode.files({ physics: { [jumpField.name]: { 0: 84 }, [railSpeed.name]: { 0: 30 }, [railWait.name]: { 0: 5 } } }, fields, { common, stage, rail: ral });
+  assert.strictEqual(out['map/params/mario/jump.prm'].readFloatBE(12 + name.length), 84);
+  assert.strictEqual(out['map/scene.ral'].readUInt16BE(nodeAt + 14), 30);
+  assert.strictEqual(out['map/scene.ral'].readUInt16BE(nodeAt + 12), 5);
+});
+
+// --- Own models & SM64 display list + collision ---
+test('own & sm64-own: store, pack/unpack, standing transform, display list and ground', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'own-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const own = new Own({ folder: dir, launcher: '' });
+  const payload = Buffer.from(JSON.stringify({ label: 'Cube', parts: [] }));
+  const id = own.put(payload);
+  assert.strictEqual(own.get(id).toString(), payload.toString());
+  const proj = { added: [{ source: { id: `own|${id}` } }] };
+  assert.deepStrictEqual(Own.named(proj), [id]);
+  const packed = own.pack(proj);
+  assert.strictEqual(packed.ownFiles[id], payload.toString('base64'));
+  fs.rmSync(path.join(dir, id));
+  const unpacked = own.unpack(packed);
+  assert.strictEqual(unpacked.ownFiles, undefined);
+  assert.strictEqual(own.get(id).toString(), payload.toString());
+
+  assert.strictEqual(columns().length, 3);
+  assert.deepStrictEqual(told({ Obj_arg0: 1, Obj_arg1: 200, Obj_arg2: 2 }), { solid: true, size: 2, ground: 2 });
+  assert.throws(() => told({ Obj_arg1: 0 }), /cannot be 0/);
+
+  const pic = { width: 2, height: 2, rgba: new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]) };
+  assert.strictEqual(resized(pic, 4, 4).rgba.length, 64);
+
+  const tris = [{ picture: 0, cutout: false, corners: [{ p: [0, 0, 0], uv: [0, 0], c: [1, 1, 1] }, { p: [100, 0, 0], uv: [1, 0], c: [1, 1, 1] }, { p: [0, 0, 100], uv: [0, 1], c: [1, 1, 1] }] }];
+  const moved = standing(tris, [0, 90, 0], 2);
+  assert.ok(Math.abs(moved[0].corners[1].p[2] + 200) < 1e-3);
+
+  let cursor = 0;
+  const add = buf => { const at = 0x0e000000 + cursor; cursor += buf.length + (8 - buf.length % 8) % 8; return at; };
+  const geo = sm64Own.model(moved, [pic], add);
+  assert.ok(geo >= 0x0e000000 && cursor > 2048);
+  assert.strictEqual(sm64Own.behaviour().length, 16);
+  const col = sm64Own.ground(moved, [10, 20, 30], 1);
+  assert.strictEqual(col.count, 1);
+  assert.strictEqual(col.data.readInt16BE(0), 0x40);
+  assert.throws(() => sm64Own.ground(moved, [32760, 0, 0], 0), /outside the course/);
+});
+
+// --- pak.readPak ---
+test('pak: readPak reads single files from a Nebula store', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pak-read-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const at = path.join(dir, 'game.pak'), fd = fs.openSync(at, 'w+');
+  const body = Buffer.from('hello-galaxy');
+  fs.writeSync(fd, body, 0, body.length, 64);
+  pak.writeIndex(fd, 64 + body.length, {
+    version: 9, id: Buffer.from('RMGE01\0\0'),
+    root: { name: '', flags: 1, children: [{ name: 'UsEnglish', flags: 1, children: [{ name: 'message.bmg', flags: 0, at: 64, size: body.length }] }] },
+  });
+  fs.closeSync(fd);
+  const found = pak.readPak(at, ['UsEnglish/message.bmg', 'missing.bin']);
+  assert.strictEqual(found.get('UsEnglish/message.bmg').toString(), 'hello-galaxy');
+  assert.strictEqual(found.has('missing.bin'), false);
+});

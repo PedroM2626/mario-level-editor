@@ -5,10 +5,11 @@ const fs = require('fs');
 const { Cartridge, unpackLz } = require('./nds');
 const { Mesh } = require('./mesh');
 const { drawModel, pose, ground } = require('./bmd');
+const program = require('./sm64ds-code'), texts = require('./texts'), { changesOf, int } = require('./tables');
 
 const GAME = 'ASME', VERSION = 1;
 // Where the program keeps its tables. objects is in overlay 2, files in overlay 0; the rest is in the main program.
-const AT = { objects: 0x21043e8, objectCount: 327, actors: 0x208f16c, actorNames: 0x208f788, files: 0x20b4c84, fileCount: 1824, archives: 0x208d5f8, banks: 0x20741f0, bankOf: 0x2074384,
+const AT = { songs: 0x2074156, objects: 0x21043e8, objectCount: 327, actors: 0x208f16c, actorNames: 0x208f788, files: 0x20b4c84, fileCount: 1824, archives: 0x208d5f8, banks: 0x20741f0, bankOf: 0x2074384,
   boot: 0x2005574, keys: 0x20055a4, spare: 0x20055a8, leave: 0x20059ac, startFile: 0x202a068, startStage: 0x2029ea0, save: 0x20960e0 };
 const HANDLES = new Set([0x20178f0, 0x2017a20, 0x2017aa0, 0x2017888, 0x2017820]);  // what sets up a file for an object
 const ROOM = 0x210cf80, FIGHTS = [36, 38, 40];  // where the objects' own code begins, after the stage's; in Bowser's fights his comes before it, in overlay 60
@@ -23,6 +24,19 @@ const STAGES = [
   ['Bowser in the Dark World', 'bowser'], ['Bowser in the Dark World: fight', 'bowser'], ['Bowser in the Fire Sea', 'bowser'], ['Bowser in the Fire Sea: fight', 'bowser'], ['Bowser in the Sky', 'bowser'], ['Bowser in the Sky: fight', 'bowser'],
   ['Thwomp test map', 'test'], ['Versus: The Secret of Battle Fort', 'versus'], ['Versus: Sunshine Isles', 'versus'], ['Goomboss Battle', 'secret'], ['Goomboss Battle: fight', 'secret'], ['Big Boo Battle', 'secret'], ['Big Boo Battle: fight', 'secret'],
   ['Chief Chilly Challenge', 'secret'], ['Chief Chilly Challenge: fight', 'secret'], ['Rec room', 'castle'], ['Versus: Castle Grounds', 'versus']];
+const WORDS = 'data/message/msg_data_nes.bin';
+// Records of a stage that are no objects, by their kind: size, where their place and turn are, and their numbers
+// [label, where, bytes]. A way out keeps its turn the other way round.
+const SPOTS = {
+  2: { label: 'Path point', size: 6, place: 0, fields: [] },
+  3: { label: 'Path', size: 6, place: 0, fields: [] },
+  4: { label: 'View', size: 14, place: 2, turn: 10, fields: [['Kind of view', 0, 1], ['Number', 1, 1]] },
+  6: { label: 'Warp', size: 8, place: 0, fields: [['Number 1', 6, 1], ['Number 2', 7, 1]] },
+  7: { label: 'Where a warp ends', size: 8, place: 0, fields: [['Number 1', 6, 1], ['Number 2', 7, 1]] },
+  9: { label: 'Door', size: 12, place: 0, turn: 6, fields: [['Rooms and lean', 8, 2], ['Kind of door', 10, 2]] },
+  10: { label: 'Way out', size: 14, place: 0, turn: 8, back: true, fields: [['Leads to', 10, 1, 'stage'], ['Arrives at entrance', 11, 1], ['Picture: number 1', 12, 1], ['Picture: number 2', 13, 1]] },
+};
+const SONGS = { PERFECT: 'Perfect', PLAYROOM: "Dorrie's playroom", MINIMERRY: 'Merry-go-round (minigame)', BOMB: 'Bob-omb minigame', GAMEOVER: 'Game over', KUPPAMSG: "Bowser's message", KINOPIO: "Toad's message", BOSS: 'Boss', MUGEN: 'Endless stairs', OWLFLY: 'Flying with the owl', BALLOON: 'Balloon', BIG: 'Mega mushroom', FIRE: 'Fire flower', MUTEKI: 'Wing cap', METAL: 'Metal', MERRY: 'Merry-go-round', PUKKUN: "Piranha Plant's lullaby", TITLE: 'Title', SELECT: 'File select', SHIRO: 'Inside the castle', CHIJOU: 'Bob-omb Battlefield', WATER: 'Water', SNOW2: 'Snow', OBAKE: "Big Boo's Haunt", DUNGEON: 'Hazy Maze Cave', MOTOS: 'Lava and desert', EXTRA: 'Secret course', ATHRETIC: 'Slide', KUPPA: "Bowser's road", KUPPA3: 'Final Bowser', DOLPIC: 'Sunshine Isles', VOCAL: 'Vocal', PEACH: "Peach's message", OPENING: 'Opening', ENDING: 'Ending', STAFFROLL: 'Credits', JUGEMU: 'Lakitu' };
 const WORLDS = [['course', 'Courses'], ['bowser', 'Bowser'], ['secret', 'Secret courses'], ['castle', 'The castle'], ['versus', 'Versus'], ['test', 'Test maps']];
 const CHARACTERS = ['Mario', 'Luigi', 'Wario', 'Yoshi'];
 const CATEGORIES = [['items', 'Coins, stars & items'], ['enemies', 'Enemies'], ['bosses', 'Bosses'], ['npcs', 'Characters'], ['interactive', 'Platforms & switches'], ['decorations', 'Scenery'], ['effects', 'Sounds & effects'], ['markers', 'Warps & starts']].map(([id, label]) => ({ id, label }));
@@ -94,12 +108,13 @@ class Sm64ds {
     let at = -1;
     for (let i = 0; i + 28 <= d.length && at < 0; i += 4) { const clps = d.readUInt32LE(i), table = d.readUInt32LE(i + 4), areas = d.readUInt32LE(i + 16); if (inside(clps) && inside(table) && inside(areas) && d.toString('latin1', clps - m.base, clps - m.base + 4) === 'CLPS' && this.typeOf(d.readUInt16LE(i + 8)) === 'bmd') at = i; }
     if (at < 0) throw new Error(`The stage ${name} has an unknown form.`);
-    const out = { number, module: m, at, model: d.readUInt16LE(at + 8), ground: d.readUInt16LE(at + 10), tables: [], records: [] }, areas = d.readUInt32LE(at + 16) - m.base;
+    const out = { number, module: m, at, model: d.readUInt16LE(at + 8), ground: d.readUInt16LE(at + 10), tables: [], records: [], spots: [] }, areas = d.readUInt32LE(at + 16) - m.base;
     const read = (pointer, holder, area) => {
       const from = pointer - m.base, table = { holder, area, at: from, count: d.readUInt16LE(from), list: d.readUInt32LE(from + 4) - m.base };
       out.tables.push(table);
       for (let i = 0; i < table.count; i++) {
         const o = table.list + i * 8, kind = d[o] & 31, star = d[o] >> 5, count = d[o + 1], records = d.readUInt32LE(o + 4) - m.base, size = kind === 5 ? 8 : 16;
+        if (SPOTS[kind]) for (let k = 0; k < count; k++) out.spots.push({ kind, star, at: records + k * SPOTS[kind].size, index: k });
         if (kind === 0 || kind === 1 || kind === 5) for (let k = 0; k < count; k++) out.records.push({ kind, star, at: records + k * size, size, holder: o, area, table });
       }
     };
@@ -117,6 +132,25 @@ class Sm64ds {
       out.push({ ...r, id: `${name}|${simple ? 'simple' : 'obj'}|${r.at}`, scene: name, object: id, actor: this.actor(id), position: [s(2), s(4), s(6)], yaw: simple ? 0 : degrees(s(10)), turns: !simple, args: simple ? [first >> 9] : [d.readUInt16LE(r.at + 14), s(8), s(12)] });
     }
     return out;
+  }
+  // Places of a stage that are no objects: doors, ways out, warps, points of the paths things follow, and views.
+  spots(name) {
+    const stage = this.stage(name), d = stage.module.data, paths = this.paths(name);
+    return stage.spots.filter(r => r.kind !== 3).map(r => {
+      const about = SPOTS[r.kind], path = r.kind === 2 ? paths.find(p => r.index >= p.first && r.index < p.first + p.count) : null;
+      return { ...r, id: `${name}|spot|${r.at}`, about, path, position: [0, 2, 4].map(k => d.readInt16LE(r.at + about.place + k)), yaw: about.turn === undefined ? 0 : degrees(d.readInt16LE(r.at + about.turn)) * (about.back ? -1 : 1),
+        label: path ? `Path ${path.number + 1}, point ${r.index - path.first + 1}` : r.kind === 10 ? `Way out to ${this.sceneList[d[r.at + 10]] ? STAGES[d[r.at + 10]][0] : 'nowhere'}` : `${about.label} ${r.index + 1}` };
+    });
+  }
+  paths(name) {
+    const stage = this.stage(name), d = stage.module.data;
+    return stage.spots.filter(r => r.kind === 3).map((r, number) => ({ number, at: r.at, id: `${name}|path|${number}`, first: d.readUInt16LE(r.at), count: d[r.at + 2] }));
+  }
+  spot(id) { const scene = String(id).split('|')[0], found = this.sceneList.includes(scene) && this.spots(scene).find(o => o.id === id); if (!found) throw new Error('That place is not in the game.'); return found; }
+  movement(id) {
+    const path = String(id).includes('|spot|') ? this.spot(id).path : null;
+    if (path) return { fields: [{ label: 'Direction of the path', ids: [path.id], column: '@direction', type: 'choice', values: [1], options: [[1, 'As made'], [-1, 'The other way']] }], notes: ['What follows this path goes through its points in their order.'] };
+    return { fields: [], notes: [] };
   }
   item(id) {
     const scene = String(id).split('|')[0], found = this.sceneList.includes(scene) && this.placed(scene).find(o => o.id === id);
@@ -271,6 +305,7 @@ class Sm64ds {
     const objects = this.placed(name).map(item => ({ id: item.id, type: this.actorName(item.actor), variant: item.kind === 5 ? 'Simple object' : 'Object', name: '', label: this.title(item), category: this.category(this.actorName(item.actor)), key: `${item.object}:${item.kind}`,
       transform: { position: item.position, rotation: [0, item.yaw, 0], scale: [1, 1, 1] }, model: this.modelRef(item), note: item.turns ? 'It stands upright: a stage holds only the way it faces.' : 'A simple object: it has a place, and no direction of its own.', stars: item.star ? 1 << item.star - 1 : 0xff, zone: 0 }));
     objects.unshift({ id: `${name}|start|0`, type: 'Mario', variant: '', name: '', label: "Player's start", category: 'markers', key: 'start', transform: { position: start.position, rotation: start.rotation, scale: [1, 1, 1] }, model: `player|${name}`, note: 'Where Play puts the player: the first way into this stage.', stars: 0xff, zone: 0 });
+    for (const s of this.spots(name)) objects.push({ id: s.id, type: s.about.label, variant: 'Place', name: '', label: s.label, category: 'markers', key: `spot:${s.kind}`, transform: { position: s.position, rotation: [0, s.yaw, 0], scale: [1, 1, 1] }, model: null, note: 'A place of the stage: it can be moved and changed, not taken out or copied.', stars: s.star ? 1 << s.star - 1 : 0xff, zone: 0 });
     return { game: this.game, scene: name, label: this.label(name), objects, stageModels: [`stage|${name}`], mario: `player|${name}`, sky: '#6b8fd6', start: { position: start.position, rotation: start.rotation },
       collision: { position: Float32Array.from(land.position), codes: Uint32Array.from(land.codes), ground: null }, zones: [{ name, place: null, layer: null }], scenarios: STAGES[stage.number][1] === 'course' ? Array.from({ length: 7 }, (_, i) => ({ number: i + 1, name: '' })) : [] };
   }
@@ -300,9 +335,64 @@ class Sm64ds {
     return this.items = { version: 1, categories: CATEGORIES, items: [...items.values()].sort((a, b) => order.indexOf(a.category) - order.indexOf(b.category) || a.label.localeCompare(b.label)) };
   }
 
+  // The program's numbers, of the players and of the pace of things; they hold in every stage of the cartridge.
+  physics() { return program.fields(); }
+  // What a mode or the randomizer can work on (see challenge.js). An object's size is not kept anywhere.
+  get sizes() { return false; }
+  knobs(project) {
+    const fields = new Map(program.fields().map(f => [f.name, f]));
+    return Object.entries(program.GROUPS).flatMap(([kind, names]) => names.map(name => { const f = fields.get(name); return { at: { physics: name, index: 0 }, column: name, kind, value: project.physics?.[name]?.[0] ?? f.values[0], min: f.min, max: f.max, name: f.label, what: 'value', like: `player|${kind}` }; })).concat(this.paths(this.known(project.base)).filter(p => p.count > 1).map(p => ({ at: { edit: p.id }, column: '@direction', kind: 'direction', value: project.edits?.[p.id]?.values?.['@direction'] ?? 1, name: `Path ${p.number + 1}`, what: 'direction', like: p.id })));
+  }
+  // Which of the game's objects count as moving ground (1) and as enemies (2) for their pace.
+  kinds() {
+    const moves = i => i >= 27 && i <= 160 || i >= 170 && i <= 175 || i >= 292 && i <= 295 || [192, 193, 311, 313].includes(i);
+    return Array.from({ length: AT.objectCount }, (_, i) => { const name = this.actorName(i), group = this.category(name); return /SHUTTER|SWITCH|_MIZU|PEACH|CASKET/.test(name) ? 0 : group === 'enemies' || group === 'bosses' ? 2 : group === 'interactive' && moves(i) ? 1 : 0; });
+  }
+  // --- Tables: music, texts ---
+  tableList(scene) { this.number(scene); return [{ group: this.label(scene), path: `${scene}/music`, label: 'Music' }, { group: 'Whole game', path: 'texts/all', label: 'Signs, conversations and names' }]; }
+  gameTable(path) {
+    const done = (columns, rows) => ({ path, key: ['#'], columns, rows });
+    if (path === 'texts/all') return done([{ name: 'text', type: 'text', long: true }], this.lines());
+    const [scene, name] = String(path).split('/');
+    if (name !== 'music') throw new Error('That table is not in the game.');
+    const at = AT.songs + this.number(scene) * 3;
+    return done([int('song', 0, 255, { options: [[255, 'None (or the one before goes on)'], ...this.songs()] })], [{ at, song: this.main.data[at - this.main.base] }]);
+  }
+  songs() {
+    if (this.songs_) return this.songs_;
+    const s = this.cart.file('data/sound_data.sdat'), names = s.readUInt32LE(0x10), list = names + s.readUInt32LE(names + 8), out = [];
+    for (let i = 0; i < s.readUInt32LE(list); i++) { const at = s.readUInt32LE(list + 4 + i * 4); if (at) { const name = s.toString('latin1', names + at, s.indexOf(0, names + at)).replace(/^NCS_BGM_/, ''); out.push([i, SONGS[name] || `${name.charAt(0)}${name.slice(1).toLowerCase()}`]); } }
+    return this.songs_ = out;
+  }
+  lines() {
+    const d = this.words ||= this.cart.file(WORDS), text = 0x28 + d.readUInt32LE(0x24);
+    return this.lines_ ||= Array.from({ length: d.readUInt16LE(0x28) }, (_, i) => ({ text: texts.readLetters(texts.DS, d, text + d.readUInt32LE(0x30 + i * 8)) }));
+  }
+  // The file of texts with some of them changed ({ index: text }).
+  said(changes) {
+    this.lines();
+    const d = this.words, info = d.readUInt32LE(0x24), head = Buffer.from(d.subarray(0, 0x28 + info)), start = 0x28 + info, parts = [], size = d.readUInt32LE(0x20 + info + 4);
+    let end = 0;
+    this.lines_.forEach((line, i) => {
+      const letters = texts.writeLetters(texts.DS, changes.get(i) ?? line.text);
+      if (changes.has(i)) { const entry = 0x30 + i * 8, lines = changes.get(i).split('\n'); head[entry + 6] = Math.max(1, Math.min(255, lines.length)); head.writeUInt16LE(Math.max(d.readUInt16LE(entry + 4), Math.min(240, Math.max(...lines.map(l => l.length)) * 7)), entry + 4); }
+      head.writeUInt32LE(end, 0x30 + i * 8); parts.push(letters); end += letters.length;
+    });
+    const pad = Buffer.alloc((32 - (end + 8) % 32) % 32), rest = d.subarray(0x20 + info + size), out = Buffer.concat([head, ...parts, pad, rest]);
+    out.writeUInt32LE(end + pad.length + 8, 0x20 + info + 4); out.writeUInt32LE(d.readUInt32LE(8) + out.length - d.length, 8);
+    return out;
+  }
+  sceneOf(id) { return String(id).split('|')[0]; }
+  free(o) { return !/WANWAN|CREATE|SWITCH|_TAG$|GENERATOR/.test(o.type || ''); }
+  alike(a, b) { return a.variant === b.variant && a.stars === b.stars; }  // of one list: it takes the other's place
+
   // --- Properties ---
   properties(id) {
     if (String(id).includes('|start|')) return { columns: [] };
+    if (String(id).includes('|spot|')) {
+      const { about, at } = this.spot(id), d = this.stage(String(id).split('|')[0]).module.data;
+      return { path: id, columns: about.fields.map(([label, where, bytes, kind], i) => ({ name: `Obj_arg${i}`, type: 'int', min: 0, max: bytes === 2 ? 65535 : 255, value: bytes === 2 ? d.readUInt16LE(at + where) : d[at + where], label, fixed: false, ...kind && { options: STAGES.map((s, n) => [n, s[0]]) } })) };
+    }
     const item = this.item(id), columns = item.kind === 5 ? [{ name: 'Obj_arg0', type: 'int', min: 0, max: 127, value: item.args[0], label: 'Parameter', fixed: false }]
       : [[0, 65535, 'Parameter 1'], [-32768, 32767, 'Parameter 2 (or lean forward)'], [-32768, 32767, 'Parameter 3 (or lean sideways)']].map(([min, max, label], i) => ({ name: `Obj_arg${i}`, type: 'int', min, max, value: item.args[i], label, fixed: false }));
     columns.push({ name: 'Obj_arg_star', type: 'int', min: 0, max: 7, value: item.star, label: 'Only for star (0: always)', fixed: false });
@@ -322,7 +412,7 @@ class Sm64ds {
   // --- Export ---
   // The edited ROM. play: { star, character } starts it in the stage.
   build(project, { play = null } = {}) {
-    const name = this.known(project.base), stage = this.stage(name), m = stage.module, overlay = this.cart.overlays[m.id], data = Buffer.from(m.data), items = new Map(this.placed(name).map(o => [o.id, o])), fresh = [], gone = [];
+    const name = this.known(project.base), stage = this.stage(name), m = stage.module, overlay = this.cart.overlays[m.id], data = Buffer.from(m.data), items = new Map(this.placed(name).map(o => [o.id, o])), fresh = [], gone = [], reversed = [];
     const upright = (turn, what) => { if (Math.abs(turn[0]) > 1 || Math.abs(turn[2]) > 1) throw new Error(`${what} can only stand upright.`); return binary(turn[1]); };
     const record = (item, t, args, what) => {
       const out = Buffer.alloc(item.size);
@@ -338,13 +428,33 @@ class Sm64ds {
         edit.transform.position.forEach((v, i) => data.writeInt16LE(s16(v, "The player's start"), at + 2 + i * 2)); data.writeInt16LE(upright(edit.transform.rotation, "The player's start"), at + 10);
         continue;
       }
+      if (id.startsWith(`${name}|path|`)) { if (edit.values?.['@direction'] === -1) reversed.push(Number(id.split('|')[2])); continue; }
+      if (id.startsWith(`${name}|spot|`)) {
+        const s = this.spot(id), t = edit.transform, columns = this.properties(id).columns;
+        if (edit.removed) throw new Error(`${s.label} cannot be taken out: the stage needs it.`);
+        if (t) t.position.forEach((v, i) => data.writeInt16LE(s16(v, s.label), s.at + s.about.place + i * 2));
+        if (t && s.about.turn !== undefined && Math.abs(t.rotation[1] - s.yaw) > 5e-3) data.writeInt16LE(upright(t.rotation.map((v, i) => i === 1 && s.about.back ? -v : v), s.label), s.at + s.about.turn);
+        for (const [key, value] of Object.entries(edit.values || {})) {
+          const i = Number(key.slice(7)), c = columns.find(x => x.name === key), field = s.about.fields[i];
+          if (!c || !Number.isInteger(value) || value < c.min || value > c.max) throw new Error(`${key} of ${s.label} cannot be ${value}.`);
+          if (field[2] === 2) data.writeUInt16LE(value, s.at + field[1]); else data[s.at + field[1]] = value;
+        }
+        continue;
+      }
       const item = items.get(id);
       if (!item) throw new Error(`${id} is not part of ${name}.`);
       if (edit.removed) { gone.push(item); continue; }
       const { args, star } = this.settled(item, edit.values), line = record(item, edit.transform || { position: item.position, rotation: [0, item.yaw, 0] }, args, this.title(item));
       if (star === item.star) line.copy(data, item.at); else { gone.push(item); fresh.push({ kind: item.kind, star, table: item.table, line }); }
     }
+    // the other way along a path: its points in the other order, once they are where the level has them
+    const points = stage.spots.filter(s => s.kind === 2);
+    for (const n of reversed) {
+      const path = this.paths(name)[n], some = path ? points.slice(path.first, path.first + path.count) : [], was = some.map(p => Buffer.from(data.subarray(p.at, p.at + 6))).reverse();
+      some.forEach((p, i) => was[i].copy(data, p.at));
+    }
     for (const add of project.added || []) {
+      if (String(add.source.id).includes('|spot|')) throw new Error(`${add.label || 'A place of the stage'} cannot be copied.`);
       const source = this.item(add.source.id), what = add.label || this.title(source), { args, star } = this.settled(source, add.values);
       if (!this.fits(source.actor, stage.number)) throw new Error(`${what} cannot be in ${this.label(name)}: its code is not loaded there. The Object library says where it can be.`);
       // a stage with rooms lists its objects by room: it joins those of its nearest neighbour
@@ -370,7 +480,15 @@ class Sm64ds {
     }
     const room = FIGHTS.includes(stage.number) ? this.cart.overlays[60].base : ROOM;
     if (m.base + end > room && fresh.length) throw new Error(`${this.label(name)} has no room for that many new objects (${m.base + end - room} bytes too many). Each one you delete makes room for one like it.`);
-    return this.cart.write({ overlays: new Map([[m.id, Buffer.concat(parts)]]), program: play ? this.opening(stage.number, play) : [] });
+    const overlays = new Map([[m.id, Buffer.concat(parts)]]), code = this.module(2), changed = program.patches(project.physics, this.kinds(), address => this.word(code, address));
+    if (changed.players.length) { const all = Buffer.from(code.data); for (const [address, value] of changed.players) all.writeUInt32LE(value, address - code.base); overlays.set(2, Buffer.concat([all, Buffer.alloc(this.cart.overlays[2].bss)])); }
+    const said = new Map(), bytes = new Map();
+    for (const { path, table, row, value } of changesOf(project.tables, path => this.gameTable(path))) {
+      if (path === 'texts/all') { texts.writeLetters(texts.DS, value); said.set(row, value); continue; }
+      const { at } = table.rows[row], from = at & ~3, now = bytes.get(from) ?? this.word(this.main, from), shift = (at & 3) * 8;
+      bytes.set(from, (now & ~(255 << shift) | value << shift) >>> 0);
+    }
+    return this.cart.write({ overlays, files: new Map(said.size ? [[WORDS, this.said(said)]] : []), program: [...bytes, ...changed.program, ...play ? this.opening(stage.number, play) : []] });
   }
   // The start of the game goes straight to a stage, in the place of a hidden combination of buttons that erases what was saved.
   opening(number, { star, character }) {

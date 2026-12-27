@@ -11,7 +11,7 @@ main { flex: 1; min-height: 0; padding: 0 10px 10px; }
 .gx-tools #gx-star { width: 170px; }
 #gx-character { width: 104px; }
 #gx-show-menu { padding: 10px 14px; }
-html[data-game="sunshine"] .gx-only, html:not([data-game="galaxy"]) .gx-galaxy, html:not([data-game="galaxy"], [data-game="sm64ds"]) .gx-who, html:not([data-game^="sm64"]) .gx-rom { display: none !important; }
+html[data-game="sunshine"] .gx-only, html:not([data-game="galaxy"]) .gx-galaxy, html:not([data-game="galaxy"], [data-game="sm64ds"]) .gx-who, html:not([data-game^="sm64"]) .gx-rom, html:not([data-game="sm64"]) .gx-sm64 { display: none !important; }
 /* Sunshine's own: painting, building, episodes, the budget, FLUDD */
 html:not([data-game="sunshine"]) :is(.world-tools, #world-episode-row, #world-part-row, #world-level-panel, #world-own-panel, #world-budget, #world-retexture, #world-obj-name-row,
   #world-inspector-empty > .world-check, #world-inspector-empty > .world-field, #world-inspector-empty > .world-switch, [data-world-export]:not([data-world-export="mod"], [data-world-export="rom"], [data-world-export="project"]), .world-menu-import + .world-menu-import) { display: none !important; }
@@ -49,3 +49,23 @@ input.gx-changed, .gx-table.gx-changed { border-color: #1f7fd0 !important; backg
 html:not([data-game="sunshine"]) .world-toolbar { flex-wrap: wrap; height: auto; row-gap: 6px; }
 html:not([data-game="sunshine"]) .world-toolbar-spacer { flex: 1 1 0; }
 html:not([data-game="sunshine"]) #world-undo { margin-left: auto; }
+.gx-row select { max-width: 150px; padding: 4px 6px; border: 1px solid #cfdedf; border-radius: 6px; background: #fff; color: #17343d; font: inherit; }
+select.gx-changed { border-color: #1f7fd0 !important; background: #e3f1fd !important; color: #0c4a80 !important; }
+.gx-dice { flex: none; padding: 2px 5px; border: 1px solid #cfdedf; border-radius: 6px; background: #fff; color: #45656f; font-size: 12px; cursor: pointer; }
+.gx-dice.gx-changed { border-color: #1f7fd0; background: #e3f1fd; color: #0c4a80; }
+#gx-dialog-main section { margin-bottom: 14px; }
+#gx-dialog-main h3 { margin: 0 0 6px; font-size: 13px; color: #45656f; }
+.gx-mode { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; }
+.gx-mode small { color: #7b939a; }
+.gx-none { opacity: .5; }
+.gx-times { display: flex; align-items: center; gap: 6px; }
+.gx-times input[type="range"] { width: 200px; }
+:is(.gx-times input:not([type]), .gx-times input[type="text"], .gx-line input, .gx-line select) { padding: 5px 8px; border: 1px solid #cfdedf; border-radius: 6px; background: #fff; color: #17343d; font: inherit; }
+.gx-times input:not([type="range"]), .gx-short { width: 56px; }
+.gx-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.gx-parts { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 4px 12px; margin: 8px 0; }
+.gx-change { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; border-bottom: 1px solid #e6eeee; font-size: 12px; }
+.gx-error { color: #a3271f; }
+.gx-text { width: 380px; max-width: 100%; padding: 4px 6px; border: 1px solid #cfdedf; border-radius: 6px; background: #fff; color: #17343d; font: inherit; resize: vertical; }
+.gx-text.gx-changed { border-color: #1f7fd0; background: #e3f1fd; color: #0c4a80; }
+.gx-grid select { padding: 4px 6px; border: 1px solid #cfdedf; border-radius: 6px; background: #fff; color: #17343d; font: inherit; }
