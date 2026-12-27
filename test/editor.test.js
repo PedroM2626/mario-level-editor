@@ -8,6 +8,7 @@ const { findings } = require('../play');
 const { createApp } = require('../server');
 const { Second } = require('../galaxy2');
 const { split } = require('../overlay');
+const { changes } = require('../stage-data');
 const pak = require('../pak');
 
 const KIND = { int: [0, 4], float: [2, 4], short: [4, 2], byte: [5, 1], text: [6, 4] };
@@ -186,6 +187,24 @@ function twoGames() {
   g.facts.columns = { ...g.facts.columns, ...names(['Model']) };
   return Object.assign(g, { second: s, names: [...g.names, 'G2Home'], own: new Set(), file });
 }
+
+test('Galaxy 2: edits go back to the archive each row came from, in Galaxy 2\'s form', () => {
+  const s = Object.create(Second.prototype), file = 'jmp/placement/common/objinfo', columns = [['name', 'text'], ['l_id', 'int'], ['pos_x', 'float']], known = names(['name', 'l_id', 'pos_x']);
+  const parts = { HomeMap: [['Kuribo', 1, 10], ['Coin', 2, 20]], HomeDesign: [['Lamp', 1, 30]] };
+  // joined as the editor holds them: the second archive's numbers are raised, and one place is shifted
+  const joined = new Map([[file, table(columns, [['Kuribo', 1, 10], ['Coin', 2, 25], ['Lamp', 1001, 30]])]]);
+  Object.assign(s, { columns: known, zones: ['Home'], raw: (zone, part) => parts[zone + part] ? new Map([[file, table(columns, parts[zone + part])]]) : null, stage: () => joined });
+  const { patched } = require('../galaxy');
+  const made = s.edited('G2Home', false, { [file]: { set: [{ where: { l_id: 2 }, values: { pos_x: 26 } }], remove: [{ l_id: 1001 }], add: [{ name: 'Coin', l_id: 7, pos_x: 5, unknown: 1 }] } }, patched);
+  const rows = name => bcsv(made.files.get(name).get(file), known).rows.map(r => [r.name, r.l_id, r.pos_x]);
+  assert.deepStrictEqual([rows('HomeMap'), rows('HomeDesign'), made.notes], [[['Kuribo', 1, 10], ['Coin', 2, 21], ['Coin', 7, 5]], [], []]);
+});
+
+test('stage data: what a level changes, by the game\'s own names', () => {
+  const { g, file } = madeUp(), [goomba, coin] = [0, 1].map(i => `HomeGalaxy|${file}|${i}`), at = g.load('HomeGalaxy').objects.find(o => o.id === coin).transform;
+  const list = changes(g, 'galaxy', project({ edits: { [goomba]: { removed: true }, [coin]: { transform: at } }, added: [{ key: 'objinfo:Coin', type: 'Coin', label: 'My coin', source: { id: coin } }] }));
+  assert.deepStrictEqual(list.map(c => [c.how, c.name]), [['removed', 'Kuribo'], ['changed', 'Coin'], ['added', 'Coin']]);
+});
 
 test('Galaxy 2: what Galaxy 1 makes of each object', () => {
   const g = twoGames(), how = (name, kind = 'objinfo') => g.support(kind, name);

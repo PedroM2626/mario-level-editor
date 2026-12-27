@@ -74,6 +74,22 @@ with Mario, Luigi, Wario or Yoshi, as chosen under Play as.
 
 Not here: each stage is played by its own game, so stages of different games cannot follow one another.
 
+## Saved stages in other programs
+
+`node stage-data.js LEVEL.json FOLDER` writes a saved stage (`.local/levels/GAME/`) as the game's own files with the
+edits in them, for a program that already reads those files:
+
+| Game | Files |
+|---|---|
+| Galaxy 1 and 2 | the `StageData` archives that changed, each in its own game's form |
+| Sunshine | the scene, `NAME.szs` |
+| 64 DS | the whole cartridge, `stage.nds` |
+| 64 | none: `level.json` lists every object of the stage, first and new places, in the order of the decompilation's files |
+
+`FOLDER/level.json` says which game and stage it is, what was changed, and what was left out: Galaxy's tables outside the
+stage, Mario's changed numbers, and areas added to a Galaxy 2 stage. **The files hold data of your own copy of the
+game: keep them to yourself.**
+
 ## Setting up
 
 Needs Node 22 or later. `.local/settings.json` (all optional but the disc folders you use):
@@ -139,7 +155,7 @@ is the mod code. `galaxy2.js` turns Galaxy 2's stages into Galaxy 1's form; `nat
 stand before Nebula's converter while Play runs, in a folder of links to the install, which is not changed. Checked against sms-launcher `7a60e42` and Nebula 2.0.0.
 
 `n64.js`, `nds.js` and `bmd.js` read those cartridges' files, and `mesh.js` puts their models in the page's form.
-`dolphin.js` and `emulator.js` start the emulators.
+`dolphin.js` and `emulator.js` start the emulators. `stage-data.js` writes a saved stage for other programs.
 
 Tests: `node --test test/editor.test.js test/cartridges.test.js` (made-up stages and
 cartridges, no game files).

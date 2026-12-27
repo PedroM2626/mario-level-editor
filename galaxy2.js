@@ -92,6 +92,35 @@ class Second {
     }
     return out;
   }
+  // The archives of a stage, or of its stars, with changes made to their joined tables put back where each row came from.
+  // changes: { file: patch }; apply: how a patch is applied to a table.
+  edited(name, stars, changes, apply) {
+    const zone = name.slice(PREFIX.length), notes = [], files = new Map(), joined = stars ? this.scenario(name) : this.stage(name), own = key => this.zones.includes(key.slice(PREFIX.length)) && key.startsWith(PREFIX) ? key.slice(PREFIX.length) : key;
+    const parts = new Map((stars ? ['Scenario'] : ['Map', 'Design', 'Sound']).map(part => [part, this.raw(zone, part)]).filter(([, raw]) => raw));
+    for (const [file, patch] of Object.entries(changes)) {
+      const before = bcsv(joined.get(file), this.columns).rows.map((row, i) => ({ ...row, '#from': i })), after = apply({ rows: before }, { ...patch, add: [] }).rows, left = new Map(after.map(row => [row['#from'], row]));
+      let at = 0;
+      for (const [part, raw] of parts) {
+        if (!raw.has(file) || part !== 'Map' && /^jmp\/(debug|path|list)\//.test(file)) continue;
+        const table = bcsv(raw.get(file), this.columns), known = new Set(table.columns.map(c => c.name)), first = at;
+        at += table.rows.length;
+        table.rows = table.rows.flatMap((row, i) => {
+          const was = before[first + i], now = left.get(first + i), out = { ...row };
+          if (!now) return [];
+          for (const [key, value] of Object.entries(now)) if (key !== '#from' && value !== was[key] && known.has(own(key))) out[own(key)] = /^(pos|pnt\d)_/.test(key) ? row[own(key)] + value - was[key] : typeof value === 'string' ? own(value) : value;
+          return [out];
+        });
+        if (part === 'Map' || part === 'Scenario') for (const row of patch.add || []) {
+          if (/(areaobjinfo|cameracubeinfo)$/.test(file)) { notes.push(`${row.name}: areas added to a Galaxy 2 stage are left out`); continue; }
+          const blank = Object.fromEntries(table.columns.map(c => [c.name, c.type === 'text' ? '' : c.type === 'float' ? 0 : -1]));
+          table.rows.push({ ...blank, ...Object.fromEntries(Object.entries(row).filter(([key]) => known.has(key))) });
+        }
+        raw.set(file, writeBcsv(table)); files.set(`${zone}${part}`, raw);
+      }
+      if (at !== before.length) throw new Error(`${file} of ${zone} is not made as expected.`);
+    }
+    return { files, notes };
+  }
   scenario(name) {
     const files = this.raw(name.slice(PREFIX.length), 'Scenario');
     if (!files) return null;

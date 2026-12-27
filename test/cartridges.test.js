@@ -2,7 +2,7 @@
 // Super Mario 64, its DS version and Sunshine's Play, on made-up data: no game files.
 const test = require('node:test'), assert = require('node:assert'), fs = require('fs'), os = require('os'), path = require('path');
 const { unpackMio0, packMio0 } = require('../n64');
-const { fromZxy, toZxy } = require('../sm64');
+const { Sm64, fromZxy, toZxy } = require('../sm64');
 const { Cartridge, unpackLz, unpackBlz, crc16 } = require('../nds');
 const { texture, ground, turn, pose, drawModel } = require('../bmd');
 const { Mesh } = require('../mesh');
@@ -18,6 +18,17 @@ test('N64: what is packed is unpacked the same', () => {
 
 test('N64: turns go to the game\'s order and back', () => {
   for (const t of [[0, 90, 0], [10, 20, 30], [-40, 170, 5]]) { const [a, b] = [t, fromZxy(toZxy(t))].map(v => matrix(v).flat()); assert.ok(a.every((v, i) => Math.abs(v - b[i]) < 1e-9), `${t}`); }
+});
+
+test('N64: records of a stage say what was and what is, and what a new object copies', () => {
+  const lib = Object.create(Sm64.prototype), object = (kind, i, more) => ({ id: `bob-1|${kind}|${i}`, kind, position: [i, 0, 0], rotation: [0, 0, 0], behaviour: 1, param: 0, acts: 0x1f, ...more });
+  const placed = [object('obj', 0), object('obj', 1), object('mac', 2, { own: 0, raw: 0 })];
+  Object.assign(lib, { known: n => n, build: () => null, placed: () => placed, behaviour: () => 'bhvToy', scene: () => ({ number: 9, index: 1, level: { number: 9 } }), settled: (item, values) => values ? { param: 0x00020300, acts: 3 } : { param: 0, acts: 0x1f } });
+  const move = position => ({ position, rotation: [0, 0, 0] });
+  const out = lib.stageRecords({ base: 'bob-1', edits: { 'bob-1|obj|0': { removed: true }, 'bob-1|mac|2': { transform: { position: [5, 6, 7], rotation: [0, 90, 0] }, values: { Obj_arg1: 2 } } }, added: [{ source: { id: 'bob-1|obj|1' }, transform: move([8, 8, 8]) }] });
+  assert.deepStrictEqual([out.level, out.area, out.start, out.records.map(r => [r.kind, r.index, r.was[0]])], ['bob', 1, null, [['obj', 0, 0], ['obj', 1, 1], ['mac', 0, 2]]]);
+  assert.deepStrictEqual(out.records.map(r => r.to), [null, undefined, { position: [5, 6, 7], turn: [0, 90, 0], acts: 3, param: 0x0302 }]);
+  assert.deepStrictEqual(out.added.map(a => [a.like.index, a.to]), [[1, { position: [8, 8, 8] }]]);
 });
 
 test('DS: compressed data', () => {

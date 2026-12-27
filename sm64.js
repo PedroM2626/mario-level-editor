@@ -392,6 +392,25 @@ class Sm64 {
     return { param, acts: acts === 0x3f ? 0x1f : acts };
   }
 
+  // The stage's objects in the order the game's files list them (`index`, for each kind), with what the edits did to them.
+  // `was` is an object's first place; `to` is null for one taken out. A new one names the object it is a copy of in `like`.
+  // Turns are the game's own: degrees about x, y and z, given only when changed; so are the parameters and stars.
+  stageRecords(project) {
+    const name = this.known(project.base), { number, index } = this.scene(name), start = project.edits?.[`${name}|start|0`]?.transform, lists = new Map();
+    this.build(project);  // whatever the game itself could not hold is refused here too
+    const list = scene => { if (!lists.has(scene)) { const seen = {}; lists.set(scene, this.placed(scene).map(o => ({ ...o, scene, index: seen[o.kind] = (seen[o.kind] ?? -1) + 1 }))); } return lists.get(scene); };
+    const about = o => ({ level: LEVELS[this.scene(o.scene).number][0], area: this.scene(o.scene).index, kind: o.kind, behaviour: this.behaviour(o.behaviour), index: o.index, was: o.position });
+    const to = (item, t, values) => {
+      const { param, acts } = this.settled(item, values), out = { position: t.position.map(Math.round) };
+      if (t.rotation.some((v, i) => Math.abs(v - item.rotation[i]) > 5e-3)) out.turn = toZxy(t.rotation).map(v => Math.round(v) + 0);
+      if (Object.keys(values || {}).length) Object.assign(out, { acts, param: item.kind === 'mac' ? (param >>> 8 & 255) << 8 | (item.own ? item.raw & 255 : param >>> 16 & 255) : item.kind === 'spc' ? param >>> 16 : param });
+      return out;
+    };
+    const records = list(name).map(o => { const edit = project.edits?.[o.id]; return { ...about(o), ...edit && { to: edit.removed ? null : to(o, edit.transform || o, edit.values) } }; });
+    const added = (project.added || []).map(add => { const item = list(add.source.id.split('|')[0]).find(o => o.id === add.source.id); return { like: about(item), to: to(item, add.transform, add.values) }; });
+    return { level: LEVELS[number][0], area: index, start: start ? { position: start.position.map(Math.round), yaw: toZxy(start.rotation)[1] } : null, records, added };
+  }
+
   // --- Export ---
   // The edited ROM. play: { star } starts it in the course, on that star.
   build(project, { play = null } = {}) {

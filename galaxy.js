@@ -467,6 +467,24 @@ class Galaxy {
     out.left = [...left].sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count }));
     return out;
   }
+  // The level as the archives of its own game with the edits in them. A Galaxy 2 stage keeps Galaxy 2's form: what was
+  // changed is carried back to the rows its converted tables were made of.
+  stageData(project) {
+    const base = this.known(project.base), patches = this.patches(project), second = this.isSecond(base), files = new Map(), notes = [];
+    const byArchive = new Map();
+    for (const [gamePath, patch] of Object.entries(patches)) {
+      const [, archive, file] = /^StageData\/(.+?)\.arc\/(.+)$/.exec(gamePath) || [];
+      if (archive) byArchive.set(archive, { ...byArchive.get(archive), [file]: patch }); else notes.push(`${gamePath} is not part of the stage: its changes are left out`);
+    }
+    for (const [archive, changes] of byArchive) {
+      const scene = this.names.includes(archive) ? archive : archive.replace(/Scenario$/, ''), stars = scene !== archive;
+      if (this.isSecond(scene)) { const made = this.second.edited(scene, stars, changes, patched); notes.push(...made.notes); for (const [name, data] of made.files) files.set(`StageData/${name}.arc`, this.pack(data, scene)); continue; }
+      const read = stars ? this.scenario(scene) : this.stage(scene);
+      files.set(`StageData/${archive}.arc`, this.pack(new Map([...read].map(([file, data]) => [file, changes[file] ? writeBcsv(patched(this.table(data), changes[file])) : data])), scene));
+    }
+    if (Object.keys(project.physics || {}).length) notes.push('Mario\'s changed numbers are not part of a stage');
+    return { files, stage: { galaxy: second ? base.slice(PREFIX.length) : base, game: second ? 2 : 1 }, notes };
+  }
   pack(files, name) {
     const root = { name: name.toLowerCase(), entries: [] }, tree = { root };
     for (const [file, data] of files) {
@@ -496,4 +514,4 @@ function withSettings(library, text) {
 }
 const modId = name => `level-${String(name).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'edit'}`;
 
-module.exports = { Galaxy, modId };
+module.exports = { Galaxy, modId, patched };
