@@ -97,7 +97,9 @@ with Mario, Luigi, Wario or Yoshi, as chosen under Play as.
 - **Physics and speeds**: patches player jump, gravity, and run speed, plus an ARM pace routine for moving ground
   (`groundPace`) and enemies (`enemyPace`).
 - **Tables & 3D places**: edits stage music and game texts (`msg_data_nes.bin`) in Tables; doors, warps, warp destinations, exits (ways out), views, and path points appear directly in the 3D view and can be moved there.
-- **Framerate**: Super Mario 64 DS runs at its native 30 FPS in DeSmuME (its physics and animation ticks are hardcoded to 30 FPS; unlocking framerate without a full binary `.xdelta` patch doubles game speed).
+- **Framerate**: Super Mario 64 DS runs at its native 30 FPS on an unpatched ROM; if you point `sm64dsRom` to a copy
+  patched with `sm64ds60fps.xdelta` (USA Rev 1), the editor supports its uncompressed ARM9 binary and scales gravity
+  hooks automatically for 60 FPS.
 - An object needs its code loaded in the stage; the Object library says in which stages that is.
 - Objects only hold the way they face. Simple ones (coins, trees and such) not even that.
 - A stage has room for a certain number of new objects. Tall, Tall Mountain and the last fight with Bowser have none left:

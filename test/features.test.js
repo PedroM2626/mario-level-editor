@@ -120,6 +120,12 @@ test('sm64ds-code: fields and ARM patches for physics and pace', () => {
   kinds[10] = 1; kinds[20] = 2;
   const res = sm64dsCode.patches({ gravity: { 0: 0.5 }, groundPace: { 0: 2 }, enemyPace: { 0: 0.5 } }, kinds, () => 0);
   assert.ok(res.program.length > 10);
+  // 60 FPS ROM halves gravity constant per frame (128 instead of 256)
+  const res60 = sm64dsCode.patches({ gravity: { 0: 0.5 } }, kinds, () => 0, { fps60: true });
+  assert.ok(res60.program.some(([, w]) => w === ((-64) >>> 0)));
+  // form: 'line' accepts any ARM barrel-shifter encoding of the expected immediate (e.g. 0xe3a00a3e == 62 * 4096)
+  const bf = sm64dsCode.patches({ backflip: { 0: 80 } }, kinds, () => 0xe3a00a3e);
+  assert.strictEqual(bf.players.length, 1);
   assert.deepStrictEqual(sm64dsCode.patches({}, kinds, () => 0), { program: [], players: [] });
   assert.throws(() => sm64dsCode.patches({ enemyPace: { 0: 50 } }, kinds, () => 0), /cannot be/);
 });

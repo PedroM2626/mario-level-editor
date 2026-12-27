@@ -480,7 +480,7 @@ class Sm64ds {
     }
     const room = FIGHTS.includes(stage.number) ? this.cart.overlays[60].base : ROOM;
     if (m.base + end > room && fresh.length) throw new Error(`${this.label(name)} has no room for that many new objects (${m.base + end - room} bytes too many). Each one you delete makes room for one like it.`);
-    const overlays = new Map([[m.id, Buffer.concat(parts)]]), code = this.module(2), changed = program.patches(project.physics, this.kinds(), address => this.word(code, address));
+    const overlays = new Map([[m.id, Buffer.concat(parts)]]), code = this.module(2), fps60 = this.word(this.main, 0x2010bc8) !== 0xe590109c, changed = program.patches(project.physics, this.kinds(), address => this.word(code, address), { fps60 });
     if (changed.players.length) { const all = Buffer.from(code.data); for (const [address, value] of changed.players) all.writeUInt32LE(value, address - code.base); overlays.set(2, Buffer.concat([all, Buffer.alloc(this.cart.overlays[2].bss)])); }
     const said = new Map(), bytes = new Map();
     for (const { path, table, row, value } of changesOf(project.tables, path => this.gameTable(path))) {
