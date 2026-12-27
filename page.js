@@ -27,11 +27,16 @@ const CHANGES = [
   ['for (const scene of world.scenes) group.append(new Option(levels.scenes[scene].label, scene), new Option(', "for (const scene of world.scenes) if (window.smsGalaxy.plain) group.append(new Option(levels.scenes[scene].label, scene)); else group.append(new Option(levels.scenes[scene].label, scene), new Option("],
   ['catalogBase = withFlyInPoints(withStagePieces(await window.sms.worldCatalog()));', "catalogBase = window.smsGalaxy.plain ? await window.sms.worldCatalog() : withFlyInPoints(withStagePieces(await window.sms.worldCatalog()));"],
   ['function renderInspector() {', 'function renderInspector() {\n  window.smsGalaxy.inspect();'],
-  // O(1) live marker transform update so Live Sync runs at 60 FPS without rebuilding the scene
+  // O(1) live marker transform update + draggable live Mario in 3D view
+  ['function objectById(id) { return objects().find(object => object.id === id) || null; }',
+    "function objectById(id) { if (id === '__live_mario__' && liveMarioObj) return liveMarioObj; return objects().find(object => object.id === id) || null; }"],
+  ['function setTransform(id, transform) {\n  const object = objectById(id);',
+    "function setTransform(id, transform) {\n  if (id === '__live_mario__' && liveMarioObj) { liveMarioObj.transform = cloneTransform(transform); liveDragUntil = Date.now() + 250; view?.moveNode('__live_mario__', transform.position, transform.rotation); window.smsGalaxy.liveDrag?.(transform.position); return; }\n  const object = objectById(id);"],
   ['getCamera: () => ({ position: camera.position.toArray(), yaw: look.yaw, pitch: look.pitch }),',
     "moveNode(id, pos, rot) { const e = nodes.get(id); if (!e) return false; e.root.position.set(pos[0], pos[1], pos[2]); if (rot) e.root.rotation.set(rot[0] * DEG, rot[1] * DEG, rot[2] * DEG, 'ZYX'); return true; },\n    getCamera: () => ({ position: camera.position.toArray(), yaw: look.yaw, pitch: look.pitch }),"],
 ];
 const EXPORTS = `
+let liveMarioObj = null, liveDragUntil = 0;
 window.smsEditor = {
   get level() { return level; }, get levels() { return levels; }, get project() { return project; }, get dirty() { return dirty; }, get selected() { return selected && level ? objectById(selected) : null; },
   get selection() { return selectedIds(); }, objects: () => objects(),
@@ -39,11 +44,18 @@ window.smsEditor = {
   place(id, transform) { setTransform(id, transform); },
   livePose(pose, follow) {
     if (!view || !level) return;
-    if (!pose) { view.syncObjects(objects().filter(shownInEditor).map(withModMarker), selected, group); return; }
-    if (!view.moveNode('__live_mario__', pose.position, pose.rotation || [0, 0, 0])) {
+    if (!pose) { liveMarioObj = null; view.syncObjects(objects().filter(shownInEditor).map(withModMarker), selected, group); return; }
+    if (Date.now() < liveDragUntil || (view.gesturing() && selected === '__live_mario__')) return;
+    const rot = pose.rotation || [0, 0, 0];
+    if (!liveMarioObj) {
+      liveMarioObj = { id: '__live_mario__', type: 'Mario', variant: 'Live in game (drag to teleport)', name: '', label: 'Mario (Live)', category: 'markers', key: 'live',
+        transform: { position: [...pose.position], rotation: [...rot], scale: [1, 1, 1] }, model: level.mario, fixed: false };
+    } else {
+      liveMarioObj.transform = { position: [...pose.position], rotation: [...rot], scale: [1, 1, 1] };
+    }
+    if (!view.moveNode('__live_mario__', pose.position, rot)) {
       const base = objects().filter(shownInEditor).map(withModMarker);
-      base.push({ id: '__live_mario__', type: 'Mario', variant: 'Live in game', name: '', label: 'Mario (Live)', category: 'markers', key: 'live',
-        transform: { position: pose.position, rotation: pose.rotation || [0, 0, 0], scale: [1, 1, 1] }, model: level.mario, fixed: true });
+      base.push(liveMarioObj);
       view.syncObjects(base, selected, group);
     }
     if (follow && !view.gesturing()) {

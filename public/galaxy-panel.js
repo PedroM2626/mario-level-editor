@@ -260,6 +260,8 @@
     editor().change('Table', () => { editor().project[field] = all; });
     if (galaxy && liveOn && (field === 'physics' || field === 'physics2')) {
       sendLiveCmd(`${field === 'physics2' ? 'luigi' : 'number'} ${key} ${index} ${Number(value).toFixed(6)}`);
+    } else if (window.sms.game === 'sm64ds' && liveOn && field === 'physics') {
+      sendLiveCmd(`dsphys ${key} ${Number(value)}`);
     }
   };
 
@@ -465,6 +467,7 @@
       const n = Number(raw);
       if (!Number.isInteger(n) || n < 1 || n > 99) { editor().flash('Lives must be a whole number from 1 to 99.', true); livesInput.value = project.lives ? String(project.lives) : ''; return; }
       editor().change('Starting lives', () => { if (n === DEFAULT_LIVES) delete editor().project.lives; else editor().project.lives = n; });
+      if (galaxy && liveOn) sendLiveCmd(`lives ${n}`);
     });
     rows.push(make('label', { className: 'gx-row', title: `Starting lives for this stage (default: ${DEFAULT_LIVES})` }, make('span', { textContent: 'Starting lives' }), livesInput));
     const retryCheck = make('input', { type: 'checkbox', checked: Boolean(project.retry) });
@@ -643,5 +646,17 @@
     editor().flash(`Added ${model.label}. Move or rotate it, and adjust Solid / Size / Ground in Properties.`);
   });
 
-  window.smsGalaxy = { plain, hides, standing, carried, inspect, star: () => star };
+  let liveDragTimer = null, liveDragPos = null;
+  function liveDrag(pos) {
+    if (!liveOn || !pos) return;
+    liveDragPos = pos;
+    if (liveCoords) liveCoords.textContent = pos.map(v => Math.round(v)).join(', ');
+    if (liveDragTimer) return;
+    liveDragTimer = setTimeout(() => {
+      liveDragTimer = null;
+      if (liveDragPos) sendLiveCmd(`tp ${liveDragPos[0].toFixed(2)} ${liveDragPos[1].toFixed(2)} ${liveDragPos[2].toFixed(2)}`);
+    }, 35);
+  }
+
+  window.smsGalaxy = { plain, hides, standing, carried, inspect, liveDrag, star: () => star };
 })();

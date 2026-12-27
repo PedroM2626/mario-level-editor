@@ -323,6 +323,29 @@ function createLiveBridge(config) {
       await gdb.query(`M${(ptr + 0x60).toString(16)},c:${buf.toString('hex')}`, 400);
       return { ok: true, transport: 'gdb' };
     }
+    if (game === 'sm64ds' && parts[0] === 'dsphys' && parts.length >= 3) {
+      const key = parts[1], val = Number(parts[2]);
+      if (!Number.isFinite(val)) return { ok: false };
+      // Direct RAM data addresses in SM64 DS (ASME v1): jump combo words, run/strength halfwords, and pace table.
+      const DS_WORDS = { jump: [0x2101e3c, 4096], doubleJump: [0x2101e40, 4096], tripleJump: [0x2101e44, 4096], groundPace: [0x2004e44, 256], enemyPace: [0x2004e48, 256] };
+      const DS_HALFS = {
+        runMario: [0x20f6a3c, 4096 / 40], runLuigi: [0x20f6a3e, 4096 / 40], runWario: [0x20f6a40, 4096 / 40], runYoshi: [0x20f6a42, 4096 / 40],
+        strengthMario: [0x20f6a0c, 4096], strengthLuigi: [0x20f6a0e, 4096], strengthWario: [0x20f6a10, 4096], strengthYoshi: [0x20f6a12, 4096],
+      };
+      if (DS_WORDS[key]) {
+        const [addr, scale] = DS_WORDS[key], buf = Buffer.alloc(4);
+        buf.writeInt32LE(Math.round(val * scale), 0);
+        await gdb.query(`M${addr.toString(16)},4:${buf.toString('hex')}`, 400);
+        return { ok: true, transport: 'gdb' };
+      }
+      if (DS_HALFS[key]) {
+        const [addr, scale] = DS_HALFS[key], buf = Buffer.alloc(2);
+        buf.writeUInt16LE(Math.max(1, Math.min(65535, Math.round(val * scale))), 0);
+        await gdb.query(`M${addr.toString(16)},2:${buf.toString('hex')}`, 400);
+        return { ok: true, transport: 'gdb' };
+      }
+      return { ok: false, note: `${key} requires ROM reload on SM64 DS.` };
+    }
     return { ok: false, note: `Live command "${parts[0]}" is not supported for ${game}.` };
   }
 
