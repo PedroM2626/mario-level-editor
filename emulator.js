@@ -36,7 +36,8 @@ async function playDs({ program, root, rom, volume = 100, overclock = 300 }) {
     if (fs.existsSync(toml)) {
       let text = fs.readFileSync(toml, 'utf8');
       text = text.replace(/(\[JIT\][\s\S]*?\bEnable\s*=\s*)false/, '$1true');
-      text = text.replace(/(\[3D\][\s\S]*?\bRenderer\s*=\s*)0/, '$11');
+      text = text.replace(/(\[3D\][\s\S]*?\bRenderer\s*=\s*)\d+/, '$10');
+      text = text.replace(/(\[3D\.Soft\][\s\S]*?\bThreaded\s*=\s*)false/, '$1true');
       if (Number.isFinite(Number(overclock))) {
         const oc = Math.max(100, Math.min(1000, Math.round(Number(overclock) / 10) * 10));
         text = text.replace(/(\[Emu\][\s\S]*?\bCPUOverclock\s*=\s*)\d+/, `$1${oc}`);
@@ -48,7 +49,7 @@ async function playDs({ program, root, rom, volume = 100, overclock = 300 }) {
       fs.writeFileSync(toml, text);
     }
     const pid = await start(program, [file], { name: 'melonDS.exe', setting: 'melonds' });
-    return { pid, message: 'melonDS is opening your level (JIT + OpenGL + ARM9 overclock enabled). Set controls in Config → Input and hotkeys.' };
+    return { pid, message: 'melonDS is opening your level (JIT + Software Threaded + ARM9 overclock enabled). Set controls in Config → Input and hotkeys.' };
   }
   const ini = path.join(path.dirname(program), 'desmume.ini');
   if (fs.existsSync(ini) && Number.isFinite(Number(volume))) {
