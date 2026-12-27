@@ -147,7 +147,8 @@ async function playNative({ program, disc, root, scene, area, episode, data, fra
     SMS_SKIP_INTRO: '1', SMS_SKIP_MOVIES: '1', SMS_FRAME_RATE: String(fps), SMS_VOLUME: String(vol),
     SMS_WIDESCREEN: '16:9', SMS_WIDESCREEN_HUD: 'edges', SMS_GX_SCALE: '4', SMS_GX_BACKEND: 'opengl', SMS_STANDALONE: '0',
   };
-  const game = spawn(program, [], { cwd: path.dirname(program), env, detached: true, stdio: 'ignore' });
+  const portRoot = fs.existsSync(path.join(path.dirname(program), 'assets')) ? path.dirname(program) : path.resolve(path.dirname(program), '../..');
+  const game = spawn(program, [], { cwd: portRoot, env, detached: true, stdio: 'ignore' });
   let failed = null;
   game.on('error', error => { failed = error; });
   game.unref();
