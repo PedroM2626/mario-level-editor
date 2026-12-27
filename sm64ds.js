@@ -335,6 +335,10 @@ class Sm64ds {
     return this.items = { version: 1, categories: CATEGORIES, items: [...items.values()].sort((a, b) => order.indexOf(a.category) - order.indexOf(b.category) || a.label.localeCompare(b.label)) };
   }
 
+  // The 10 DS skyboxes (high nibble of stage header byte +24), plus 0 for none.
+  skies() {
+    return [[0, 'None (black)'], [1, 'Bob-omb sky'], [2, 'Clouds (Whomp\'s / Rainbow)'], [3, 'Jolly Roger sky'], [4, 'Snow mountains'], [5, 'Haunted sky'], [6, 'Desert sky'], [7, 'Flaming sky (Lava)'], [8, 'Wet-Dry sky'], [9, 'Dark World sky'], [10, 'Bowser in the Sky']].map(([id, label]) => ({ id: String(id), label }));
+  }
   // The program's numbers, of the players and of the pace of things; they hold in every stage of the cartridge.
   physics() { return program.fields(); }
   // What a mode or the randomizer can work on (see challenge.js). An object's size is not kept anywhere.
@@ -480,6 +484,11 @@ class Sm64ds {
     }
     const room = FIGHTS.includes(stage.number) ? this.cart.overlays[60].base : ROOM;
     if (m.base + end > room && fresh.length) throw new Error(`${this.label(name)} has no room for that many new objects (${m.base + end - room} bytes too many). Each one you delete makes room for one like it.`);
+    if (project.sky !== undefined && project.sky !== '') {
+      const sky = Number(project.sky);
+      if (!Number.isInteger(sky) || sky < 0 || sky > 10) throw new Error(`There is no sky called ${project.sky}.`);
+      data[stage.at + 24] = (data[stage.at + 24] & 0x0f) | (sky << 4);
+    }
     const overlays = new Map([[m.id, Buffer.concat(parts)]]), code = this.module(2), fps60 = this.word(this.main, 0x2010bc8) !== 0xe590109c, changed = program.patches(project.physics, this.kinds(), address => this.word(code, address), { fps60 });
     if (changed.players.length) { const all = Buffer.from(code.data); for (const [address, value] of changed.players) all.writeUInt32LE(value, address - code.base); overlays.set(2, Buffer.concat([all, Buffer.alloc(this.cart.overlays[2].bss)])); }
     const said = new Map(), bytes = new Map();
@@ -488,7 +497,8 @@ class Sm64ds {
       const { at } = table.rows[row], from = at & ~3, now = bytes.get(from) ?? this.word(this.main, from), shift = (at & 3) * 8;
       bytes.set(from, (now & ~(255 << shift) | value << shift) >>> 0);
     }
-    return this.cart.write({ overlays, files: new Map(said.size ? [[WORDS, this.said(said)]] : []), program: [...bytes, ...changed.program, ...play ? this.opening(stage.number, play) : []] });
+    const livesPatch = Number.isInteger(project.lives) && project.lives >= 1 && project.lives <= 99 && this.word(this.main, 0x20290c4) === 0xe3a00004 ? [[0x20290c4, (0xe3a00000 | project.lives) >>> 0]] : [];
+    return this.cart.write({ overlays, files: new Map(said.size ? [[WORDS, this.said(said)]] : []), program: [...bytes, ...livesPatch, ...changed.program, ...play || project.retry ? this.opening(stage.number, play || { star: 1, character: 'Mario' }) : []] });
   }
   // The start of the game goes straight to a stage, in the place of a hidden combination of buttons that erases what was saved.
   opening(number, { star, character }) {

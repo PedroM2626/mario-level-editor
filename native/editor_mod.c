@@ -12,7 +12,7 @@ int _fltused = 0;
 
 static const LumaCore* core = 0;
 static const LumaMod* self_mod = 0;
-static const LumaFunction *fn_change_stage, *fn_create_file, *fn_load_file, *fn_save_busy, *fn_stage_name, *fn_swing, *fn_constant, *fn_clip_holder, *fn_base_matrix, *fn_shadow_matrix;
+static const LumaFunction *fn_change_stage, *fn_create_file, *fn_load_file, *fn_save_busy, *fn_stage_name, *fn_swing, *fn_constant, *fn_clip_holder, *fn_base_matrix, *fn_shadow_matrix, *fn_get_left, *fn_add_left;
 
 #define SETTINGS_ROOM 65536
 __declspec(dllexport) struct { char mark[16]; char text[SETTINGS_ROOM]; char end[16]; } settings = {"@LEVEL-SETTINGS", "", "@SETTINGS-END"};
@@ -20,6 +20,8 @@ __declspec(dllexport) struct { char mark[16]; char text[SETTINGS_ROOM]; char end
 static char stage[64];
 static int32_t scenario = 1;
 static uint8_t mario = 1; /* who plays: Mario, or Luigi */
+static int32_t target_lives = 0; /* 0: game default */
+static int retry_stage = 0, entered_stage = 0, lives_applied = 0;
 static char music_of[64], music_from[64];
 static int phase = 0; /* 0 wait for the title, 1 making a save, 2 loading it, 3 in the stage, 4 nothing to start */
 static uint64_t frames = 0;
@@ -60,6 +62,12 @@ static void read_settings(void) {
         } else if (same(kind, "music")) {
             p = word(p, end, music_of, sizeof(music_of));
             p = word(p, end, music_from, sizeof(music_from));
+        } else if (same(kind, "lives")) {
+            p = word(p, end, a, sizeof(a));
+            target_lives = (int32_t)number(a);
+        } else if (same(kind, "retry")) {
+            p = word(p, end, a, sizeof(a));
+            retry_stage = (int)number(a) != 0;
         } else if (same(kind, "number") || same(kind, "luigi")) {
             p = word(p, end, a, sizeof(a));
             p = word(p, end, b, sizeof(b));
@@ -107,6 +115,28 @@ static int32_t on_frame(LumaCall* call, void* user) {
     } else if (phase == 3 && now && same(now, stage)) {
         void* args[2] = {0, &yes}; /* a new save has no spin yet */
         fn_swing->invoke(args, 0);
+        entered_stage = 1;
+        if (!lives_applied && target_lives > 0 && fn_get_left && fn_add_left) {
+            int32_t cur = 0;
+            fn_get_left->invoke(0, &cur);
+            int32_t diff = target_lives - cur;
+            if (diff != 0) { void* la[2] = {0, &diff}; fn_add_left->invoke(la, 0); }
+            lives_applied = 1;
+        }
+    } else if (phase == 3 && retry_stage && entered_stage && now && now[0] && !same(now, stage) && fn_get_left && fn_add_left) {
+        int32_t cur = 0;
+        fn_get_left->invoke(0, &cur);
+        if (cur <= 0) {
+            int32_t want = target_lives > 0 ? target_lives : 4;
+            int32_t diff = want - cur;
+            void* la[2] = {0, &diff};
+            fn_add_left->invoke(la, 0);
+            const char* name = stage;
+            void* ca[3] = {0, (void*)&name, &scenario};
+            fn_change_stage->invoke(ca, 0);
+            entered_stage = 0;
+            lives_applied = 0;
+        }
     }
     return 0;
 }
@@ -198,6 +228,8 @@ static const LumaImport imports[] = {
     LUMA_FUNCTION(fn_save_busy, "GameSequenceFunction::isActiveSaveDataHandleSequence", "bool()"),
     LUMA_FUNCTION(fn_stage_name, "MR::getCurrentStageName", "const char *()"),
     LUMA_FUNCTION(fn_swing, "MR::setPlayerSwingPermission", "void(bool)"),
+    LUMA_FUNCTION(fn_get_left, "GameDataFunction::getPlayerLeft", "s32()"),
+    LUMA_FUNCTION(fn_add_left, "GameDataFunction::addPlayerLeft", "void(int)"),
     LUMA_FUNCTION(fn_constant, "setMarioConstant", "bool(s32, const char *, s32, f32)"),
     LUMA_FUNCTION(fn_clip_holder, "MR::isExistClipAreaHolder", "bool()"),
     LUMA_FUNCTION(fn_base_matrix, "LiveActor::getBaseMtx", "MtxPtr() const"),

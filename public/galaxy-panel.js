@@ -224,7 +224,7 @@
     check.addEventListener('change', () => { show[key] = check.checked; editor().refresh(); });
     return make('label', { className: 'world-check' }, check, make('span', { textContent: label }));
   }));
-  function inspect() { if (plain) queueMicrotask(() => { renderStars(); renderProperties(); }); }
+  function inspect() { queueMicrotask(() => { renderStageOpts(); if (plain) { renderStars(); renderProperties(); } }); }
 
   // --- Tables and physics ---
   const dialog = $('gx-dialog'), list = $('gx-dialog-list'), main = $('gx-dialog-main'), search = $('gx-dialog-search');
@@ -345,6 +345,77 @@
       });
       return make('div', { className: 'gx-row', title: `Every ${name} of the game while the mod is on` }, make('span', { textContent: label }), make('div', { className: 'gx-values' }, pick, button, clear));
     });
+  }
+
+  // --- Stage search filter (#gx-level-search -> #world-level) ---
+  let allStageGroups = null;
+  const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const levelSelect = $('world-level'), levelSearch = $('gx-level-search');
+  function snapshotLevels() {
+    if (allStageGroups || !levelSelect || !levelSelect.options.length) return;
+    allStageGroups = [...levelSelect.children].map(el => el.tagName === 'OPTGROUP'
+      ? { label: el.label, options: [...el.options].map(o => ({ value: o.value, text: o.textContent })) }
+      : { label: null, options: [{ value: el.value, text: el.textContent }] });
+  }
+  function filterLevels() {
+    snapshotLevels();
+    if (!allStageGroups) return;
+    const q = norm(levelSearch.value.trim()), cur = levelSelect.value;
+    levelSelect.replaceChildren();
+    let count = 0;
+    for (const g of allStageGroups) {
+      const hits = g.options.filter(o => !q || norm(`${g.label || ''} ${o.text} ${o.value}`).includes(q));
+      if (!hits.length) continue;
+      count += hits.length;
+      if (g.label) {
+        const og = make('optgroup', { label: g.label }, ...hits.map(o => new Option(o.text, o.value)));
+        levelSelect.append(og);
+      } else levelSelect.append(...hits.map(o => new Option(o.text, o.value)));
+    }
+    if (!count) levelSelect.append(new Option('No matching stage', ''));
+    else if ([...levelSelect.options].some(o => o.value === cur)) levelSelect.value = cur;
+  }
+  if (levelSearch && levelSelect) {
+    levelSearch.addEventListener('input', filterLevels);
+    levelSearch.addEventListener('keydown', event => {
+      event.stopPropagation();
+      if (event.key === 'Enter' && levelSelect.value) { levelSelect.dispatchEvent(new Event('change')); }
+      if (event.key === 'Escape') { levelSearch.value = ''; filterLevels(); }
+    });
+  }
+
+  // --- Stage options: skybox/background, starting lives, return to stage on Game Over ---
+  const DEFAULT_LIVES = { galaxy: 4, sunshine: 4, sm64: 4, sm64ds: 4 }[window.sms.game] || 4;
+  let skiesList = null, skiesLoading = false;
+  function renderStageOpts() {
+    snapshotLevels();
+    const box = $('gx-stage-opts'), project = editor()?.project;
+    if (!box || !project) return;
+    if (!skiesList && !skiesLoading) {
+      skiesLoading = true;
+      window.sms.ask('skies').then(list => { skiesList = list || []; renderStageOpts(); }).catch(() => { skiesList = []; });
+    }
+    const rows = [make('h3', { textContent: 'Stage rules & background' })];
+    if (skiesList?.length) {
+      const sel = make('select', { className: project.sky ? 'gx-changed' : '' }, new Option('As the stage has it', ''), ...skiesList.map(s => new Option(s.label, s.id)));
+      sel.value = project.sky ?? '';
+      sel.addEventListener('change', () => editor().change('Stage sky', () => { if (sel.value === '') delete editor().project.sky; else editor().project.sky = sel.value; }));
+      rows.push(make('label', { className: 'gx-row', title: 'Swap the stage\'s skybox / background' }, make('span', { textContent: 'Sky / background' }), sel));
+    }
+    const livesInput = make('input', { type: 'text', inputMode: 'numeric', value: project.lives ? String(project.lives) : '', placeholder: `${DEFAULT_LIVES} (default)`, className: project.lives ? 'gx-changed' : '' });
+    livesInput.addEventListener('keydown', event => event.stopPropagation());
+    livesInput.addEventListener('change', () => {
+      const raw = livesInput.value.trim();
+      if (!raw) { editor().change('Starting lives', () => { delete editor().project.lives; }); return; }
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < 1 || n > 99) { editor().flash('Lives must be a whole number from 1 to 99.', true); livesInput.value = project.lives ? String(project.lives) : ''; return; }
+      editor().change('Starting lives', () => { if (n === DEFAULT_LIVES) delete editor().project.lives; else editor().project.lives = n; });
+    });
+    rows.push(make('label', { className: 'gx-row', title: `Starting lives (default for this game: ${DEFAULT_LIVES})` }, make('span', { textContent: 'Starting lives' }), livesInput));
+    const retryCheck = make('input', { type: 'checkbox', checked: Boolean(project.retry) });
+    retryCheck.addEventListener('change', () => editor().change('Retry on Game Over', () => { if (retryCheck.checked) editor().project.retry = true; else delete editor().project.retry; }));
+    rows.push(make('label', { className: 'world-check', title: 'When you run out of lives, return straight to this stage with fresh lives' }, retryCheck, make('span', { textContent: 'Return to stage on Game Over' })));
+    box.replaceChildren(...rows);
   }
 
   // SM64: import a .glb or .obj model and place it as an object with solid ground.

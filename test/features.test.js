@@ -245,3 +245,18 @@ test('dolphin: profile enables cheats, PAL60, and writes verified 60 FPS Gecko c
   assert.match(upgraded, /PAL60 = True/);
   assert.match(fs.readFileSync(path.join(dir, 'GameSettings', 'GMSE01.ini'), 'utf8'), /044167B8 3F800000/);
 });
+
+test('dolphin: livesPatch finds and patches starting lives instruction', () => {
+  const dol = Buffer.alloc(0x200);
+  dol.writeUInt32BE(0x100, 0);        // section 0 file offset
+  dol.writeUInt32BE(0x8028f800, 72);  // section 0 mem address
+  dol.writeUInt32BE(0x40, 144);       // section 0 size
+  dol.writeUInt32BE(0x40820008, 0x114);
+  dol.writeUInt32BE(0x38a00004, 0x118);
+  dol.writeUInt32BE(0x3c800004, 0x11c);
+  const p = dolphin.livesPatch(dol, 15);
+  assert.strictEqual(p.length, 1);
+  assert.strictEqual(p[0].at, 0x8028f818);
+  assert.strictEqual(p[0].value, 0x38a0000f);
+  assert.strictEqual(dolphin.livesPatch(dol, 0).length, 0);
+});

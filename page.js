@@ -13,7 +13,7 @@ const CHANGES = [
   ['model: object.model, note: object.note, transform: t };', 'model: object.model, note: object.note, ...window.smsGalaxy.carried(object, project), transform: t };'],
   // Galaxy's projects have table and physics changes
   ["retextures: {}, wires: [], sun: '' };", "retextures: {}, wires: [], sun: '', ...(levels.game === 'galaxy' ? { game: 'galaxy', tables: {}, physics: {} } : window.smsGalaxy.plain ? { game: levels.game } : {}) };"],
-  ["project.wires = []; project.sun = '';", "project.wires = []; project.sun = ''; delete project.challenge; if (levels.game === 'galaxy') { project.tables = {}; project.physics = {}; } else { delete project.tables; delete project.physics; } delete project.physics2; delete project.ownModels;"],
+  ["project.wires = []; project.sun = '';", "project.wires = []; project.sun = ''; delete project.challenge; delete project.sky; delete project.lives; delete project.retry; if (levels.game === 'galaxy') { project.tables = {}; project.physics = {}; } else { delete project.tables; delete project.physics; } delete project.physics2; delete project.ownModels;"],
   // what the Show menu and the star filter leave out
   ['if (hiddenIds().has(object.id)) return false;', 'if (hiddenIds().has(object.id) || window.smsGalaxy.hides(object)) return false;'],
   ['const every = objects().filter(object => object.transform), all', 'const every = objects().filter(object => object.transform && !window.smsGalaxy.hides(object)), all'],
@@ -67,7 +67,9 @@ function page(launcher) {
   if (from < 0 || to < 0) throw new Error('The launcher\'s page has no World editor.');
   const put = (text, mark, added) => { if (text.split(mark).length !== 2) throw new Error(`The launcher's World editor page has changed: ${mark}`); return text.replace(mark, () => added); };
   let section = html.slice(from, to + 10);
+  section = put(section, '<select id="world-level"', '<input id="gx-level-search" class="world-search gx-level-search" type="search" placeholder="Search stage…" spellcheck="false" aria-label="Search stages"><select id="world-level"');
   section = put(section, '<span class="world-toolbar-spacer"></span>', `${GALAXY_TOOLS}<span class="world-toolbar-spacer"></span>`);
+  section = put(section, '<button id="world-revert"', '<div id="gx-stage-opts"></div><button id="world-revert"');
   section = put(section, '<div id="world-piece-fields"', `${PROPERTIES}<div id="world-piece-fields"`);
   section = put(section, '<div id="world-export-menu" class="world-menu world-export-menu" popover>', `<div id="world-export-menu" class="world-menu world-export-menu" popover>
     <button class="world-menu-item gx-galaxy" data-world-export="mod"><strong>Nebula mod (folder)</strong><small>Table patches Nebula loads over your own game. Nothing of the game is in it.</small></button>

@@ -64,6 +64,7 @@ function createApp(config) {
     code: (g, input) => challenge.toCode(g, input.base, input.challenge),
     fromCode: (g, text) => challenge.fromCode(text),
     properties: (g, id) => lib(g).properties(id), tableList: (g, scene) => lib(g).tableList(scene), table: (g, at) => lib(g).gameTable(at), physics: (g, project) => g === 'galaxy' ? lib(g).facts.physics : lib(g).physics(project?.base, project),
+    skies: g => lib(g).skies?.() || [],
     ownPictures: (_g, text, name) => own.pictures(text, name),
     ownImport: (_g, text, name, pictures) => { const model = own.read(text, name, pictures), id = own.put(Buffer.from(JSON.stringify(model))); return { id, model }; },
     save(g, input) {

@@ -69,3 +69,6 @@ select.gx-changed { border-color: #1f7fd0 !important; background: #e3f1fd !impor
 .gx-text { width: 380px; max-width: 100%; padding: 4px 6px; border: 1px solid #cfdedf; border-radius: 6px; background: #fff; color: #17343d; font: inherit; resize: vertical; }
 .gx-text.gx-changed { border-color: #1f7fd0; background: #e3f1fd; color: #0c4a80; }
 .gx-grid select { padding: 4px 6px; border: 1px solid #cfdedf; border-radius: 6px; background: #fff; color: #17343d; font: inherit; }
+.gx-level-search { width: 150px; padding: 4px 8px; border: 1px solid #cfdedf; border-radius: 6px; background: #fff; color: #17343d; font: inherit; }
+#gx-stage-opts { margin: 10px 0; padding: 8px 0; border-top: 1px solid #d8e6e6; border-bottom: 1px solid #d8e6e6; }
+#gx-stage-opts h3 { margin: 0 0 6px; font-size: 13px; color: #45656f; }

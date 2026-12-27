@@ -162,6 +162,17 @@ class Sm64 {
     for (const scene of [...this.sceneList].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))) { const world = LEVELS[this.scene(scene).number][2]; worlds.find(w => w.id === world).scenes.push(scene); scenes[scene] = { label: this.label(scene), world }; }
     return { game: this.game, disc: { gameId: 'NSME' }, worlds, scenes, surfaces: [], groundTypes: [], cameraTypes: [], palette: [], paletteGroups: [], prefabs: [], worldNames: Object.fromEntries(WORLDS), defaultScene: 'bob-1' };
   }
+  // The 10 SM64 skyboxes (segment 0x0a), read from the courses that load each one.
+  skies() {
+    if (this.skies_) return this.skies_;
+    const NAMES = { 'bob-1': 'Ocean sky (Bob-omb)', 'ccm-1': 'Snow mountains (Cool, Cool Mountain)', 'ssl-1': 'Desert (Shifting Sand Land)', 'bbh-1': 'Haunted (Big Boo\'s Haunt)', 'wdw-1': 'Underwater city (Wet-Dry World)', 'jrb-1': 'Clouds (Jolly Roger Bay)', 'rr-1': 'Above clouds (Rainbow Ride)', 'bitdw-1': 'Dark World (Bowser 1)', 'bitfs-1': 'Flaming sky (Bowser 2)', 'bits-1': 'Purple sky (Bowser 3)' };
+    const seen = new Map();
+    for (const [scene, label] of Object.entries(NAMES)) {
+      const f = this.scene(scene).level.files.get(0x0a);
+      if (f && !seen.has(f.start)) seen.set(f.start, { id: scene, label, start: f.start, end: f.end });
+    }
+    return this.skies_ = [...seen.values()];
+  }
 
   // The collision of an area: triangles, the objects written among them, and the water.
   terrain(level, address) {
@@ -611,6 +622,11 @@ class Sm64 {
       (turned_.has(n) ? [...points].reverse() : points).forEach((p, i) => p.forEach((v, k) => data.writeInt16BE(v, track.at + i * 8 + 2 + k * 2)));
     }
 
+    if (project.sky) {
+      const sky = this.skies().find(s => s.id === project.sky), segA = level.files.get(0x0a);
+      if (!sky) throw new Error(`There is no sky called ${project.sky}.`);
+      if (segA && segA.at !== null) { code.writeUInt32BE(sky.start, segA.at + 4); code.writeUInt32BE(sky.end, segA.at + 8); }
+    }
     // everything changed goes after the end of the cartridge, on a line of 16 bytes
     const tail = [];
     let end = this.rom.length;
@@ -635,15 +651,18 @@ class Sm64 {
     this.rom.copy(rom); Buffer.concat(tail).copy(rom, this.rom.length);
     rom.writeUInt32BE(from, level.jump + 4); rom.writeUInt32BE(to, level.jump + 8);
     for (const [at, value] of [...common, ...program.patches(this.rom, project.physics)]) rom.writeUInt32BE(value, at);
-    if (play) {
-      const star = Number.isInteger(play.star) && play.star >= 1 && play.star <= 6 ? play.star : 1;
+    if (Number.isInteger(project.lives) && project.lives >= 1 && project.lives <= 99 && rom.readUInt32BE(0x10018) === 0x240a0004) rom.writeUInt32BE(0x240a0000 | project.lives, 0x10018);
+    if (play || project.retry) {
+      const star = Number.isInteger(play?.star) && play.star >= 1 && play.star <= 6 ? play.star : 1;
       rom.set([0x13, 4, 0, number], AT.first);
-      rom[AT.boot + 3] = 0x15;
-      [AT.table, AT.tableEnd, 0x15000000].forEach((v, i) => rom.writeUInt32BE(v, AT.boot + 4 + i * 4));
-      // "is there a saved game?" answers yes: without one, the first course plays the story's opening with models only the castle has
-      [0x03e00008, 0x24020001].forEach((v, i) => rom.writeUInt32BE(v, AT.saved + i * 4));
-      // the menu of stars: keep the one asked for, and leave
-      rom.set([0x13, 4, 0, star, 0x3c, 4, 0, 2, 0x05, 8, 0, 0, 0x14, 0, 1, 0xc0], AT.acts);
+      if (play) {
+        rom[AT.boot + 3] = 0x15;
+        [AT.table, AT.tableEnd, 0x15000000].forEach((v, i) => rom.writeUInt32BE(v, AT.boot + 4 + i * 4));
+        // "is there a saved game?" answers yes: without one, the first course plays the story's opening with models only the castle has
+        [0x03e00008, 0x24020001].forEach((v, i) => rom.writeUInt32BE(v, AT.saved + i * 4));
+        // the menu of stars: keep the one asked for, and leave
+        rom.set([0x13, 4, 0, star, 0x3c, 4, 0, 2, 0x05, 8, 0, 0, 0x14, 0, 1, 0xc0], AT.acts);
+      }
     }
     checksum(rom).forEach((v, i) => rom.writeUInt32BE(v, 0x10 + i * 4));
     return rom;

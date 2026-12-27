@@ -86,9 +86,19 @@ function profile(folder, owner, gameId) {
   }
 }
 
+// Starting lives patch: finds `bne +8 / li r5, 4 / lis r4, 4` (TFlagManager::setFlag(0x40000, 4)) across regions.
+function livesPatch(dol, lives) {
+  if (!Number.isInteger(lives) || lives < 1 || lives > 99) return [];
+  for (const { at, data } of sections(dol)) {
+    const read = i => data.readUInt32BE(i * 4), words = data.length >> 2;
+    for (let i = 0; i + 2 < words; i++) if (read(i) === 0x40820008 && read(i + 1) === 0x38a00004 && read(i + 2) === 0x3c800004) return [{ at: at + (i + 1) * 4, value: (0x38a00000 | lives) >>> 0, was: 0x38a00004 }];
+  }
+  return [];
+}
+
 // Writes what Dolphin opens and returns its path. `dol`: the disc's program; `data`: the edited scene archive.
-function write({ disc, gameId, scene, area, episode, data, dol, root }) {
-  const patch = startPatch(dol, area, episode), files = path.join(root, 'level');
+function write({ disc, gameId, scene, area, episode, lives, data, dol, root }) {
+  const patch = [...startPatch(dol, area, episode), ...livesPatch(dol, lives)], files = path.join(root, 'level');
   fs.rmSync(files, { recursive: true, force: true });
   fs.mkdirSync(files, { recursive: true });
   fs.writeFileSync(path.join(files, `${scene}.szs`), data);
@@ -113,4 +123,4 @@ async function play({ dolphin, owner, root, ...level }) {
   return { pid: game.pid, message: 'Dolphin is opening your level: it comes after the logos.' };
 }
 
-module.exports = { play, write, startPatch, patchFile, sections, profile, GECKO_60FPS };
+module.exports = { play, write, startPatch, livesPatch, patchFile, sections, profile, GECKO_60FPS };

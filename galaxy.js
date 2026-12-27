@@ -287,6 +287,12 @@ class Galaxy {
     });
   }
 
+  // Available skyboxes for the stage sky switcher.
+  skies() {
+    const seen = new Map();
+    for (const item of this.catalog().items) if (item.key.startsWith('objinfo:') && /Sky$|^VR/.test(item.type) && !seen.has(item.type)) seen.set(item.type, { id: item.type, label: item.label, source: item.source });
+    return [...seen.values()].sort((a, b) => a.label.localeCompare(b.label));
+  }
   tableList(scene) {
     const list = [], add = (group, gamePath) => list.push({ group, path: gamePath, label: gamePath.split('/').slice(2).join('/') });
     if (this.isGalaxy(scene)) list.push({ group: this.label(scene), path: `Music/${scene}`, label: 'Music' });
@@ -518,6 +524,27 @@ class Galaxy {
       patchOf(gamePath).add.push(Object.fromEntries(Object.entries(row).filter(([column]) => !column.startsWith('#') && (!allowed || allowed.has(column)))));
     }
 
+    // Stage skybox swap: replace the existing sky object's name, or add one if none exists.
+    if (project.sky) {
+      const choice = this.skies().find(s => s.id === project.sky);
+      if (!choice) throw new Error(`There is no sky called ${project.sky}.`);
+      const existing = zones.flatMap(z => this.placed(z.name)).find(item => item.table === 'objinfo' && /Sky$|^VR/.test(item.name));
+      if (existing) {
+        if (existing.name !== choice.id) {
+          const found = this.row(existing.id), table = this.table(this.stage(found.scene).get(found.file));
+          set(found.path, table, found.index, { name: choice.id });
+        }
+      } else {
+        const file = 'jmp/placement/common/objinfo', data = this.stage(base).get(file);
+        if (data) {
+          const source = this.row(choice.source.id), target = this.table(data), gamePath = `StageData/${base}.arc/${file}`;
+          const row = { ...source.row, name: choice.id, pos_x: 0, pos_y: 0, pos_z: 0, dir_x: 0, dir_y: 0, dir_z: 0, scale_x: 1, scale_y: 1, scale_z: 1, l_id: 9999 };
+          const allowed = target.columns.length ? new Set(target.columns.map(c => c.name)) : null;
+          patchOf(gamePath).add.push(Object.fromEntries(Object.entries(row).filter(([c]) => !c.startsWith('#') && (!allowed || allowed.has(c)))));
+        }
+      }
+    }
+
     for (const [gamePath, rows] of Object.entries(project.tables || {})) {
       if (/^(Texts|Music)\//.test(gamePath)) continue;
       const table = this.gameTable(gamePath);
@@ -548,7 +575,9 @@ class Galaxy {
     if (fs.existsSync(folder)) throw new Error(`${folder} is already there.`);
     const made = this.converts(project.base, patches);
     const write = (file, data) => { const at = path.join(folder, file); fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, data); };
-    const needsCode = Boolean(numbers.length || luigi.length || songs.length || play);
+    const lives = Number.isInteger(project.lives) && project.lives >= 1 && project.lives <= 99 ? project.lives : 0;
+    const retry = Boolean(project.retry);
+    const needsCode = Boolean(numbers.length || luigi.length || songs.length || play || lives || retry);
     if (needsCode && !fs.existsSync(code)) throw new Error('Mario\'s physics, music and Play need the editor\'s game code: run build-mod.bat once.');
     write('luma.json', JSON.stringify({ format: '1.0', id, version: '1.0.0', name: project.name, summary: `Changes to ${this.label(project.base)} made in the level editor.`.slice(0, 120), authors: ['level-editor'],
       game: { id: 'RMG', regions: [this.gameId] }, layers: [{ name: 'base' }], ...made.classes.length && { pre_standard: { layers: { base: { object_classes: made.classes } } } }, ...needsCode && { code: { platforms: ['windows-x64'] } } }, null, 2));
@@ -559,7 +588,7 @@ class Galaxy {
     if (Object.keys(lines).length) write('layers/base/merge/MessageData/messages.json', JSON.stringify({ lines }, null, 1));
     if (needsCode) {
       fs.mkdirSync(path.join(folder, 'code/windows-x64'), { recursive: true });
-      write('code/windows-x64/mod.dll', withSettings(fs.readFileSync(code), [...play ? [`stage ${play.stage} ${play.scenario}${play.character === 'Luigi' ? ' Luigi' : ''}`] : [], ...songs, ...numbers.map(([name, index, value]) => `number ${name} ${index} ${value.toFixed(6)}`), ...luigi.map(([name, index, value]) => `luigi ${name} ${index} ${value.toFixed(6)}`), ''].join('\n')));
+      write('code/windows-x64/mod.dll', withSettings(fs.readFileSync(code), [...play ? [`stage ${play.stage} ${play.scenario}${play.character === 'Luigi' ? ' Luigi' : ''}`] : [], ...lives ? [`lives ${lives}`] : [], ...retry ? ['retry 1'] : [], ...songs, ...numbers.map(([name, index, value]) => `number ${name} ${index} ${value.toFixed(6)}`), ...luigi.map(([name, index, value]) => `luigi ${name} ${index} ${value.toFixed(6)}`), ''].join('\n')));
     }
     return { id, folder, tables: Object.keys(patches).length, numbers: numbers.length + luigi.length, left: made.left, brought: made.files.size };
   }

@@ -12,7 +12,9 @@ Open it with `level-editor.bat`, or `node server.js` and http://127.0.0.1:8765.
 
 | What | Where |
 | --- | --- |
-| Position, turn and scale of objects, map parts, planets, areas, cameras' cubes, gravity, starts, zones | 3D view and inspector |
+| Searchable stage selector across all worlds and games | Toolbar > Search stage |
+| Stage background / skybox switcher (Galaxy 1+2, SM64, SM64 DS; Sunshine uses Sun lighting), starting lives (1–99, game default 4), and Return to stage on Game Over | Stage inspector > Stage rules & background |
+| Position, turn (3-axis X/Y/Z 3D gizmo) and scale of objects, map parts, planets, areas, cameras' cubes, gravity, starts, zones | 3D view and inspector |
 | Rail points | 3D view, after Show > Rail points |
 | Objects removed, duplicated, or added (into the stage or any of its zones) from the 1,316 kinds the game places (1,940 with Galaxy 2) | Catalog & Inspector > Part of the zone |
 | Bulk editing (Select all like it, multi-select shared properties and movement) | Inspector > Properties & Movement |

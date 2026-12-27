@@ -71,7 +71,7 @@ class Sunshine {
   clean(input) {
     const project = this.world.cleanProject(input, this.library.scenes()), stamp = this.library.stageStamp(project.base);
     if (project.stamp && project.stamp !== stamp) throw new Error('This level was made with a different copy of its stage.');
-    return { ...project, ...input.physics && Object.keys(input.physics).length ? { physics: input.physics } : {}, ...input.tables && Object.keys(input.tables).length ? { tables: input.tables } : {}, stamp };
+    return { ...project, ...input.physics && Object.keys(input.physics).length ? { physics: input.physics } : {}, ...input.tables && Object.keys(input.tables).length ? { tables: input.tables } : {}, ...Number.isInteger(input.lives) && input.lives >= 1 && input.lives <= 99 ? { lives: input.lives } : {}, ...input.retry ? { retry: true } : {}, stamp };
   }
   budget(input, episode) { const p = this.clean(input); return this.world.levelBudget(this.library, { ...p, pieces: this.world.piecesInEpisode(p, Number.isInteger(episode) ? episode : 0) }); }
   textures(base, list) { return this.stage.setUserTextures(this.library, String(base || ''), list); }
@@ -96,7 +96,7 @@ class Sunshine {
       const head = disc.read(0x420, 4).readUInt32BE(0), sizes = disc.read(head, 0x100);
       let end = 0x100;
       for (let i = 0; i < 18; i++) end = Math.max(end, sizes.readUInt32BE(i * 4) + sizes.readUInt32BE(144 + i * 4));
-      return { disc: this.library.rom, gameId: this.library.gameId, scene: project.base, ...at, dol: disc.read(head, end), data: this.world.buildArchive(this.library, this.extra(project)).data };
+      return { disc: this.library.rom, gameId: this.library.gameId, scene: project.base, ...at, ...project.lives ? { lives: project.lives } : {}, dol: disc.read(head, end), data: this.world.buildArchive(this.library, this.extra(project)).data };
     } finally { disc.close(); }
   }
 }
