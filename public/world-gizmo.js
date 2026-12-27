@@ -6,8 +6,9 @@ const COLORS = { x: 0xe5484d, y: 0x46a758, z: 0x3e8ed0, pitch: 0xe5484d, yaw: 0x
 const HOVER = 0xffffff;
 const AXES = { x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 1, 0), z: new THREE.Vector3(0, 0, 1) };
 const PLANES = { xz: 'y', xy: 'z', yz: 'x' };
+const DEG = Math.PI / 180;
 const RINGS = {
-  pitch: { axis: 'x', index: 0, label: 'X', rot: [0, Math.PI / 2, 0], radius: 1.24, angle: (c, p) => Math.atan2(p.y - c.y, p.z - c.z) * 180 / Math.PI },
+  pitch: { axis: 'x', index: 0, label: 'X', rot: [0, Math.PI / 2, 0], radius: 1.24, angle: (c, p) => Math.atan2(p.z - c.z, p.y - c.y) * 180 / Math.PI },
   yaw: { axis: 'y', index: 1, label: 'Y', rot: [Math.PI / 2, 0, 0], radius: 1.32, angle: (c, p) => Math.atan2(p.x - c.x, p.z - c.z) * 180 / Math.PI },
   roll: { axis: 'z', index: 2, label: 'Z', rot: [0, 0, 0], radius: 1.40, angle: (c, p) => Math.atan2(p.y - c.y, p.x - c.x) * 180 / Math.PI },
 };
@@ -199,10 +200,18 @@ export function createGizmo(camera, canvas) {
       if (!spec) return null;
       const p = onPlane(center, AXES[spec.axis], ray.origin, ray.direction);
       if (!p) return null;
-      const turn = wrap(spec.angle(center, p) - from);
-      const deg = wrap(Math.round((state.transform.rotation[spec.index] + turn) / (snap ? 15 : 1)) * (snap ? 15 : 1));
-      t.rotation[spec.index] = deg;
-      return { transform: t, text: `Turned ${spec.label} to ${deg}°` };
+      const rawTurn = wrap(spec.angle(center, p) - from);
+      const turn = snap ? Math.round(rawTurn / 15) * 15 : Math.round(rawTurn);
+      const qStart = new THREE.Quaternion().setFromEuler(new THREE.Euler(
+        state.transform.rotation[0] * DEG,
+        state.transform.rotation[1] * DEG,
+        state.transform.rotation[2] * DEG,
+        'ZYX'
+      ));
+      const qNext = new THREE.Quaternion().setFromAxisAngle(AXES[spec.axis], turn * DEG).multiply(qStart);
+      const euler = new THREE.Euler().setFromQuaternion(qNext, 'ZYX');
+      t.rotation = [euler.x, euler.y, euler.z].map(v => wrap(Math.round(v / DEG * 100) / 100));
+      return { transform: t, text: `Turned ${spec.label} ${turn >= 0 ? '+' : ''}${turn}°` };
     },
     end() { active = null; paint(); },
     tip(name) {
