@@ -527,8 +527,9 @@
           numRow('Audio volume (%)', state.sm64.volume, 0, 100, v => save(s => { s.sm64.volume = v; }), 'Passed to Mupen64Plus Audio-SDL'),
           numRow('Default starting lives', state.lives.sm64, 1, 99, v => save(s => { s.lives.sm64 = v; }))));
       } else if (activeTab === 'sm64ds') {
-        main.replaceChildren(make('section', {}, make('h3', { textContent: 'Super Mario 64 DS (DeSmuME)' }),
-          numRow('Audio volume (%)', state.sm64ds.volume, 0, 100, v => save(s => { s.sm64ds.volume = v; }), 'Written to desmume.ini Volume'),
+        main.replaceChildren(make('section', {}, make('h3', { textContent: 'Super Mario 64 DS (melonDS / DeSmuME)' }),
+          numRow('ARM9 CPU Overclock (%)', state.sm64ds.overclock ?? 300, 100, 1000, v => save(s => { s.sm64ds.overclock = Math.round(v / 10) * 10; }), 'melonDS-mp CPUOverclock (100% = 67 MHz stock, 200% = 133 MHz DSi, 300% = 200 MHz for smooth 60 FPS)'),
+          numRow('Audio volume (%)', state.sm64ds.volume, 0, 100, v => save(s => { s.sm64ds.volume = v; }), 'Written to melonDS.toml / desmume.ini Volume'),
           numRow('Default starting lives', state.lives.sm64ds, 1, 99, v => save(s => { s.lives.sm64ds = v; })),
           make('p', { className: 'helper', textContent: state.dsFps60 === true ? '60 FPS ROM detected (sm64ds60fps.xdelta active).' : state.dsFps60 === false ? '30 FPS native ROM detected.' : 'ROM framerate is checked when Super Mario 64 DS is open.' })));
       }

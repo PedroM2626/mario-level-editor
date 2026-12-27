@@ -49,7 +49,7 @@ function createApp(config) {
   const levelsDir = game => path.join(config.home, 'levels', game);
   const levelFile = (game, file) => { const at = path.resolve(String(file || '')); if (path.dirname(at) !== path.resolve(levelsDir(game)) || !at.endsWith('.json')) throw new Error('That level is not in the editor\'s folder.'); return at; };
   const check = (game, input) => checked(lib(game), game, input);
-  const DEFAULT_PREFS = { retryDefault: false, lives: { galaxy: 4, sunshine: 4, sm64: 4, sm64ds: 4 }, sunshine: { fps60: true, volume: 100 }, sm64: { volume: 100, resolution: '960x720' }, sm64ds: { volume: 100 } };
+  const DEFAULT_PREFS = { retryDefault: false, lives: { galaxy: 4, sunshine: 4, sm64: 4, sm64ds: 4 }, sunshine: { fps60: true, volume: 100 }, sm64: { volume: 100, resolution: '960x720' }, sm64ds: { volume: 100, overclock: 300 } };
   const loadPrefs = () => {
     const p = config.prefs || {};
     return {
@@ -70,7 +70,7 @@ function createApp(config) {
       lives: Object.fromEntries(['galaxy', 'sunshine', 'sm64', 'sm64ds'].map(g => [g, cleanNum(next?.lives?.[g], 1, 99, 4)])),
       sunshine: { fps60: next?.sunshine?.fps60 !== false, volume: cleanNum(next?.sunshine?.volume, 0, 100, 100) },
       sm64: { volume: cleanNum(next?.sm64?.volume, 0, 100, 100), resolution: /^\d{3,4}x\d{3,4}$/.test(String(next?.sm64?.resolution || '')) ? String(next.sm64.resolution) : '960x720' },
-      sm64ds: { volume: cleanNum(next?.sm64ds?.volume, 0, 100, 100) },
+      sm64ds: { volume: cleanNum(next?.sm64ds?.volume, 0, 100, 100), overclock: cleanNum(next?.sm64ds?.overclock, 100, 1000, 300) },
     };
     config.prefs = clean;
     fs.mkdirSync(config.home, { recursive: true });
@@ -143,7 +143,7 @@ function createApp(config) {
       if (g === 'sunshine') return dolphin.play({ dolphin: config.dolphin, owner: config.dolphinFolder, root: path.join(config.home, 'play-sunshine'), fps60: prefs.sunshine.fps60, volume: prefs.sunshine.volume, ...lib(g).playable(worked(g, input)) });
       if (g === 'sm64' || g === 'sm64ds') {
         const program = g === 'sm64' ? config.mupen64plus : (config.melonds && fs.existsSync(config.melonds) ? config.melonds : config.desmume), rom = lib(g).build(worked(g, input), { play: { star: scenario, character } });
-        const opts = g === 'sm64' ? { volume: prefs.sm64.volume, resolution: prefs.sm64.resolution } : { volume: prefs.sm64ds.volume };
+        const opts = g === 'sm64' ? { volume: prefs.sm64.volume, resolution: prefs.sm64.resolution } : { volume: prefs.sm64ds.volume, overclock: prefs.sm64ds.overclock };
         return emulator[g === 'sm64' ? 'playN64' : 'playDs']({ program, root: path.join(config.home, `play-${g}`), rom, ...opts });
       }
       const project = worked(g, input), galaxy = lib(g);
