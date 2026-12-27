@@ -129,4 +129,32 @@ async function play({ dolphin, owner, root, fps60 = true, volume = 100, ...level
   return { pid: game.pid, message: 'Dolphin is opening your level: it comes after the logos.' };
 }
 
-module.exports = { play, write, startPatch, livesPatch, patchFile, sections, profile, GECKO_60FPS };
+// Native Super Mario Sunshine PC port (sms.exe from sms-pc-port): 60/120 FPS, widescreen, HD, direct warp into stage.
+async function playNative({ program, disc, root, scene, area, episode, data, frameRate = 60, volume = 100 }) {
+  if (!program || !fs.existsSync(program)) throw new Error('Set sunshinePort in .local/settings.json to your sms.exe.');
+  if (!disc || !fs.existsSync(disc)) throw new Error('Set sunshinePortDisc in .local/settings.json to your North American Super Mario Sunshine ISO (GMSE01).');
+  const modDir = path.join(root, 'mod'), card = path.join(root, 'card');
+  fs.rmSync(modDir, { recursive: true, force: true });
+  const sceneFile = path.join(modDir, 'files', 'data', 'scene', `${scene}.szs`);
+  fs.mkdirSync(path.dirname(sceneFile), { recursive: true });
+  fs.mkdirSync(card, { recursive: true });
+  fs.writeFileSync(sceneFile, data);
+  const fps = [30, 60, 120].includes(Number(frameRate)) ? Number(frameRate) : 60;
+  const vol = Math.max(0, Math.min(100, Math.round(Number(volume) || 0)));
+  const env = {
+    ...process.env,
+    SMS_DISC_IMAGE: disc, SMS_MOD: modDir, SMS_WARP: `${area},${episode}`, SMS_WARP_DIRECT: '1', SMS_SAVE_DIR: card,
+    SMS_SKIP_INTRO: '1', SMS_SKIP_MOVIES: '1', SMS_FRAME_RATE: String(fps), SMS_VOLUME: String(vol),
+    SMS_WIDESCREEN: '16:9', SMS_WIDESCREEN_HUD: 'edges', SMS_GX_SCALE: '4', SMS_GX_BACKEND: 'opengl', SMS_STANDALONE: '0',
+  };
+  const game = spawn(program, [], { cwd: path.dirname(program), env, detached: true, stdio: 'ignore' });
+  let failed = null;
+  game.on('error', error => { failed = error; });
+  game.unref();
+  await wait(2500);
+  if (failed) throw failed;
+  if (game.exitCode !== null) throw new Error(`sms.exe closed at once (${game.exitCode}).`);
+  return { pid: game.pid, message: `Super Mario Sunshine native PC port (${fps} FPS) is opening your level.` };
+}
+
+module.exports = { play, playNative, write, startPatch, livesPatch, patchFile, sections, profile, GECKO_60FPS };

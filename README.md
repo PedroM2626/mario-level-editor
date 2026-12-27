@@ -137,6 +137,8 @@ Needs Node 22 or later. `.local/settings.json` (all optional but the disc folder
   "galaxy2Files": "the same two folders of Galaxy 2",
   "library": "folder for converted Galaxy 2 models, .local/library",
   "sunshineDisc": "your own Super Mario Sunshine disc image, as an ISO",
+  "sunshinePort": "optional path to sms.exe (native 60/120 FPS Sunshine PC port)",
+  "sunshinePortDisc": "optional North American Sunshine ISO (GMSE01) for sms.exe",
   "dolphin": "your Dolphin.exe",
   "dolphinFolder": "Dolphin's own folder, for your buttons: its usual place",
   "sm64Rom": "your own Super Mario 64 (USA), .z64",

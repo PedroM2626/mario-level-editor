@@ -512,11 +512,16 @@
           numRow('Default starting lives', state.lives.galaxy, 1, 99, v => save(s => { s.lives.galaxy = v; })),
           make('p', { className: 'helper', textContent: 'Nebula runs natively at 60 FPS; audio volume and display options are configured in Nebula itself.' })));
       } else if (activeTab === 'sunshine') {
-        const fps = make('input', { type: 'checkbox', checked: state.sunshine.fps60 !== false });
-        fps.addEventListener('change', () => save(s => { s.sunshine.fps60 = fps.checked; }));
-        main.replaceChildren(make('section', {}, make('h3', { textContent: 'Super Mario Sunshine (Dolphin)' }),
-          make('label', { className: 'world-check' }, fps, make('span', { textContent: '60 FPS patch (Gecko, normal game speed)' })),
-          numRow('Audio volume (%)', state.sunshine.volume, 0, 100, v => save(s => { s.sunshine.volume = v; }), 'Written to Dolphin.ini [DSP] Volume'),
+        const eng = make('select', {}, new Option('Native PC port (sms.exe — 60/120 FPS, HD)', 'native'), new Option('Dolphin Emulator (Gecko 60 FPS)', 'dolphin'));
+        eng.value = state.sunshine.engine || 'native';
+        eng.addEventListener('change', () => save(s => { s.sunshine.engine = eng.value; }));
+        const fr = make('select', {}, new Option('30 FPS', '30'), new Option('60 FPS', '60'), new Option('120 FPS', '120'));
+        fr.value = String(state.sunshine.frameRate || 60);
+        fr.addEventListener('change', () => save(s => { s.sunshine.frameRate = Number(fr.value); s.sunshine.fps60 = Number(fr.value) >= 60; }));
+        main.replaceChildren(make('section', {}, make('h3', { textContent: 'Super Mario Sunshine (Native PC port / Dolphin)' }),
+          make('label', { className: 'gx-row' }, make('span', { textContent: 'Play engine' }), eng),
+          make('label', { className: 'gx-row' }, make('span', { textContent: 'Frame rate' }), fr),
+          numRow('Audio volume (%)', state.sunshine.volume, 0, 100, v => save(s => { s.sunshine.volume = v; }), 'Passed to sms.exe / Dolphin.ini [DSP]'),
           numRow('Default starting lives', state.lives.sunshine, 1, 99, v => save(s => { s.lives.sunshine = v; }))));
       } else if (activeTab === 'sm64') {
         const eng = make('select', {}, new Option('sm64coopdx (60+ FPS native PC port)', 'coopdx'), new Option('Mupen64Plus (N64 ROM — full .glb/.obj & ROM edits)', 'mupen64plus'));
