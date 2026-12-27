@@ -83,3 +83,4 @@ select.gx-changed { border-color: #1f7fd0 !important; background: #e3f1fd !impor
 .gx-live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #8aa0a8; margin-right: 6px; vertical-align: middle; }
 .gx-live-on { border-color: #1e9e52 !important; color: #126b36 !important; font-weight: 600; }
 .gx-live-dot.connected { background: #1ec964; box-shadow: 0 0 6px #1ec964; }
+.gx-live-coords { font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: #365963; padding: 2px 6px; border-radius: 5px; background: #eef6f7; }

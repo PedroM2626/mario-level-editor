@@ -47,9 +47,9 @@ async function playDs({ program, root, rom, volume = 100, overclock = 300 }) {
         text = text.replace(/(\[Instance0\.Audio\][\s\S]*?\bVolume\s*=\s*)\d+/, `$1${vol}`);
       }
       // Enable ARM9 GDB stub (non-blocking) for Live Sync position tracking & teleport.
-      text = text.replace(/(\[Gdb\][\s\S]*?\bEnabled\s*=\s*)false/, '$1true');
-      text = text.replace(/(\[Gdb\.ARM9\][\s\S]*?\bBreakOnStartup\s*=\s*)true/, '$1false');
-      text = text.replace(/(\[Gdb\.ARM9\][\s\S]*?\bPort\s*=\s*)\d+/, '$13333');
+      text = text.replace(/(\[Instance0\.Gdb\][\s\S]*?\bEnabled\s*=\s*)false/, '$1true');
+      text = text.replace(/(\[Instance0\.Gdb\.ARM9\][\s\S]*?\bBreakOnStartup\s*=\s*)true/, '$1false');
+      text = text.replace(/(\[Instance0\.Gdb\.ARM9\][\s\S]*?\bPort\s*=\s*)\d+/, '$13333');
       fs.writeFileSync(toml, text);
     }
     const pid = await start(program, [file], { name: 'melonDS.exe', setting: 'melonds' });

@@ -27,6 +27,9 @@ const CHANGES = [
   ['for (const scene of world.scenes) group.append(new Option(levels.scenes[scene].label, scene), new Option(', "for (const scene of world.scenes) if (window.smsGalaxy.plain) group.append(new Option(levels.scenes[scene].label, scene)); else group.append(new Option(levels.scenes[scene].label, scene), new Option("],
   ['catalogBase = withFlyInPoints(withStagePieces(await window.sms.worldCatalog()));', "catalogBase = window.smsGalaxy.plain ? await window.sms.worldCatalog() : withFlyInPoints(withStagePieces(await window.sms.worldCatalog()));"],
   ['function renderInspector() {', 'function renderInspector() {\n  window.smsGalaxy.inspect();'],
+  // O(1) live marker transform update so Live Sync runs at 60 FPS without rebuilding the scene
+  ['getCamera: () => ({ position: camera.position.toArray(), yaw: look.yaw, pitch: look.pitch }),',
+    "moveNode(id, pos, rot) { const e = nodes.get(id); if (!e) return false; e.root.position.set(pos[0], pos[1], pos[2]); if (rot) e.root.rotation.set(rot[0] * DEG, rot[1] * DEG, rot[2] * DEG, 'ZYX'); return true; },\n    getCamera: () => ({ position: camera.position.toArray(), yaw: look.yaw, pitch: look.pitch }),"],
 ];
 const EXPORTS = `
 window.smsEditor = {
@@ -36,16 +39,17 @@ window.smsEditor = {
   place(id, transform) { setTransform(id, transform); },
   livePose(pose, follow) {
     if (!view || !level) return;
-    const base = objects().filter(shownInEditor).map(withModMarker);
-    if (pose) {
+    if (!pose) { view.syncObjects(objects().filter(shownInEditor).map(withModMarker), selected, group); return; }
+    if (!view.moveNode('__live_mario__', pose.position, pose.rotation || [0, 0, 0])) {
+      const base = objects().filter(shownInEditor).map(withModMarker);
       base.push({ id: '__live_mario__', type: 'Mario', variant: 'Live in game', name: '', label: 'Mario (Live)', category: 'markers', key: 'live',
         transform: { position: pose.position, rotation: pose.rotation || [0, 0, 0], scale: [1, 1, 1] }, model: level.mario, fixed: true });
-      if (follow && !view.gesturing()) {
-        const cam = view.getCamera(), [x, y, z] = pose.position, dist = 1200, yaw = cam.yaw;
-        view.setCamera({ position: [x + Math.sin(yaw) * dist, y + 550, z + Math.cos(yaw) * dist], yaw, pitch: -0.38 });
-      }
+      view.syncObjects(base, selected, group);
     }
-    view.syncObjects(base, selected, group);
+    if (follow && !view.gesturing()) {
+      const cam = view.getCamera(), [x, y, z] = pose.position, dist = 1200, yaw = cam.yaw;
+      view.setCamera({ position: [x + Math.sin(yaw) * dist, y + 550, z + Math.cos(yaw) * dist], yaw, pitch: -0.38 });
+    }
   },
   change, flash, refresh() { syncScene(); renderOutline(); },
 };
@@ -62,6 +66,7 @@ function editorScript(source) {
 
 const GALAXY_TOOLS = `<button id="gx-settings" class="subtle" title="Stage skybox, starting lives, Game Over retry, FPS and volume settings">Stage &amp; Settings</button>
 <button id="gx-live" class="subtle" title="Toggle Unity-style real-time sync with the running game (live Mario tracking, follow camera, teleport / live physics)"><span id="gx-live-dot" class="gx-live-dot"></span>Live</button>
+<span id="gx-live-coords" class="gx-live-coords" hidden></span>
 <label id="gx-live-follow-wrap" class="world-check" hidden title="Follow Mario with the 3D editor camera while playing"><input id="gx-live-follow" type="checkbox"><span>Follow</span></label>
 <button id="gx-live-tp" class="subtle" hidden title="Teleport Mario in the running game to the selected object">TP Mario</button>
 <button id="gx-challenge" class="subtle" title="Modes for the whole stage, and a randomizer with a seed">Modes and randomizer</button>

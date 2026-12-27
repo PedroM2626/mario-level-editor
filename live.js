@@ -1,11 +1,11 @@
 'use strict';
-// Unified Live Sync bridge for all 4 games:
-//   - Mario Galaxy (Nebula): UDP (port+1) + permission-free Luma `fs` service (live_pose.txt / live_cmd.txt)
-//   - Super Mario Sunshine (sms.exe): Windows process memory via .local/live_mem.exe (gpMarioOriginal COFF RVA)
+// Unified, low-latency Live Sync bridge for all 4 games:
+//   - Mario Galaxy (Nebula): permission-free Luma `fs` service (live_pose.txt / live_cmd.txt) + UDP
+//   - Super Mario Sunshine (sms.exe): persistent .local/live_mem.exe daemon (<0.1 ms/poll, gpMarioOriginal COFF RVA)
 //   - Super Mario 64 (sm64coopdx): Lua mod_storage live_pose in level-editor.sav
-//   - Super Mario 64 DS (melonDS): native ARM9 GDB stub (127.0.0.1:3333) reading/writing Player* position
+//   - Super Mario 64 DS (melonDS): persistent TCP connection to native ARM9 GDB stub (127.0.0.1:3333)
 const dgram = require('dgram'), net = require('net'), fs = require('fs'), path = require('path');
-const { execFile } = require('child_process');
+const { spawn } = require('child_process');
 
 // Parse COFF symbol table of a PE executable (e.g. sms.exe) to find a global variable's RVA.
 function findCoffRva(exePath, symbolName) {
@@ -39,8 +39,8 @@ function findCoffRva(exePath, symbolName) {
   return null;
 }
 
-// Find a file named `target` up to `depth` directories under `root`.
-function findFile(root, target, depth = 3) {
+// Find the newest file named `target` up to `depth` directories under `root`.
+function findNewestFile(root, target, depth = 3) {
   if (!root || depth < 0 || !fs.existsSync(root)) return null;
   let newest = null, newestMtime = 0;
   const walk = (dir, d) => {
@@ -54,41 +54,122 @@ function findFile(root, target, depth = 3) {
     }
   };
   walk(root, depth);
-  return newest;
+  return newest ? { file: newest, mtimeMs: newestMtime } : null;
 }
 
-// Minimal GDB RSP packet encoder/client for melonDS ARM9 stub (127.0.0.1:3333).
+// Persistent live_mem.exe daemon: 1 child process kept open for <0.1 ms memory reads/writes.
+function createMemDaemon(exePath) {
+  let proc = null, buf = '', pending = null;
+  const failPending = err => { if (pending) { const p = pending; pending = null; p.reject(err); } };
+  function ensure() {
+    if (proc && !proc.killed && proc.exitCode === null) return proc;
+    if (!fs.existsSync(exePath)) return null;
+    proc = spawn(exePath, [], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    buf = '';
+    proc.stdout.on('data', chunk => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (pending) { const p = pending; pending = null; p.resolve(line); }
+      }
+    });
+    proc.on('exit', () => { proc = null; failPending(new Error('live_mem exited')); });
+    proc.on('error', err => { proc = null; failPending(err); });
+    return proc;
+  }
+  function ask(line, timeoutMs = 250) {
+    return new Promise((resolve, reject) => {
+      const p = ensure();
+      if (!p) return reject(new Error('live_mem.exe not built'));
+      if (pending) return reject(new Error('busy'));
+      const timer = setTimeout(() => { if (pending) { pending = null; reject(new Error('timeout')); } }, timeoutMs);
+      pending = {
+        resolve: v => { clearTimeout(timer); resolve(v); },
+        reject: e => { clearTimeout(timer); reject(e); },
+      };
+      p.stdin.write(`${line}\n`);
+    });
+  }
+  return {
+    async read(exe, rva, off, len) {
+      const res = await ask(`read ${exe} ${rva.toString(16)} ${off.toString(16)} ${len}`);
+      if (!res.startsWith('OK ')) return null;
+      const hex = res.slice(3).trim();
+      return hex.length === len * 2 ? Buffer.from(hex, 'hex') : null;
+    },
+    async write(exe, rva, off, data) {
+      const res = await ask(`write ${exe} ${rva.toString(16)} ${off.toString(16)} ${data.toString('hex')}`);
+      if (!res.startsWith('OK')) throw new Error(res || 'write failed');
+    },
+    close() { if (proc) { try { proc.stdin.write('quit\n'); } catch (_) {} try { proc.kill(); } catch (_) {} proc = null; } },
+  };
+}
+
+// Persistent GDB RSP client for melonDS ARM9 stub (keeps 1 TCP connection open, never pauses/unpauses repeatedly).
 function gdbPacket(body) {
   let sum = 0;
   for (let i = 0; i < body.length; i++) sum = (sum + body.charCodeAt(i)) & 0xff;
   return `$${body}#${sum.toString(16).padStart(2, '0')}`;
 }
-function gdbQuery(port, body, timeoutMs = 400) {
-  return new Promise((resolve, reject) => {
-    const sock = net.createConnection({ host: '127.0.0.1', port });
-    let buf = '', done = false;
-    const finish = (err, val) => { if (done) return; done = true; clearTimeout(timer); sock.destroy(); err ? reject(err) : resolve(val); };
-    const timer = setTimeout(() => finish(new Error('GDB timeout')), timeoutMs);
-    sock.on('error', err => finish(err));
-    sock.on('connect', () => sock.write(gdbPacket(body)));
-    sock.on('data', chunk => {
-      buf += chunk.toString('latin1');
-      const m = /\$([^#]*)#[0-9a-fA-F]{2}/.exec(buf);
-      if (m) { sock.write('+'); finish(null, m[1]); }
+function createGdbClient(port) {
+  let sock = null, connected = false, connecting = false, buf = '', pending = null, lastTry = 0;
+  const reset = err => {
+    connected = false; connecting = false;
+    if (sock) { try { sock.destroy(); } catch (_) {} sock = null; }
+    if (pending) { const p = pending; pending = null; p.reject(err || new Error('disconnected')); }
+  };
+  function connect() {
+    if (connected) return Promise.resolve();
+    if (connecting || Date.now() - lastTry < 1000) return Promise.reject(new Error('waiting'));
+    connecting = true; lastTry = Date.now(); buf = '';
+    return new Promise((resolve, reject) => {
+      const s = net.createConnection({ host: '127.0.0.1', port });
+      sock = s;
+      const timer = setTimeout(() => { reset(new Error('connect timeout')); reject(new Error('connect timeout')); }, 300);
+      s.once('connect', () => { clearTimeout(timer); connected = true; connecting = false; resolve(); });
+      s.on('error', err => { clearTimeout(timer); reset(err); reject(err); });
+      s.on('close', () => reset(new Error('closed')));
+      s.on('data', chunk => {
+        buf += chunk.toString('latin1');
+        const m = /\$([^#]*)#[0-9a-fA-F]{2}/.exec(buf);
+        if (m) {
+          buf = buf.slice(m.index + m[0].length);
+          try { s.write('+'); } catch (_) {}
+          if (pending) { const p = pending; pending = null; p.resolve(m[1]); }
+        }
+      });
     });
-  });
+  }
+  async function query(body, timeoutMs = 250) {
+    if (!connected) await connect();
+    if (pending) throw new Error('busy');
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { if (pending) { pending = null; reject(new Error('timeout')); } }, timeoutMs);
+      pending = { resolve: v => { clearTimeout(timer); resolve(v); }, reject: e => { clearTimeout(timer); reject(e); } };
+      try { sock.write(gdbPacket(body)); } catch (e) { clearTimeout(timer); pending = null; reset(e); reject(e); }
+    });
+  }
+  return { query, close() { reset(); } };
 }
 
 function createLiveBridge(config) {
   const clients = new Set(); // { res, game }
   const states = { galaxy: null, sunshine: null, sm64: null, sm64ds: null };
-  let liveUdp = null, galaxyDir = null, smsRva = null, pollTimer = null, polling = false;
+  const lastSig = { galaxy: '', sunshine: '', sm64: '', sm64ds: '' };
+  let liveUdp = null, galaxyDir = null, smsRva = null, pollTimer = null, polling = false, scanTick = 0;
   const livePort = (config.port || 8765) + 1;
-  const liveMemExe = path.join(config.home, 'live_mem.exe');
-  const gdbPort = config.dsGdbPort || 3333;
+  const mem = createMemDaemon(path.join(config.home, 'live_mem.exe'));
+  const gdb = createGdbClient(config.dsGdbPort || 3333);
 
   const publish = (game, state) => {
-    states[game] = { ...state, game, at: Date.now() };
+    const now = Date.now();
+    const sig = `${state.stage}|${state.position.map(v => Math.round(v * 2)).join(',')}|${(state.rotation || [0, 0, 0]).map(v => Math.round(v)).join(',')}`;
+    const prev = states[game];
+    states[game] = { ...state, game, at: now };
+    if (sig === lastSig[game] && prev && now - prev.at < 500) return;
+    lastSig[game] = sig;
     const payload = `data: ${JSON.stringify(states[game])}\n\n`;
     for (const c of clients) {
       if (c.game && c.game !== game) continue;
@@ -96,7 +177,6 @@ function createLiveBridge(config) {
     }
   };
 
-  // 1. Galaxy UDP receiver (when net.local is granted or in tests)
   if (config.live !== false) {
     try {
       const sock = dgram.createSocket('udp4');
@@ -114,29 +194,22 @@ function createLiveBridge(config) {
     } catch (_) { liveUdp = null; }
   }
 
-  // Polling loop (runs only while at least 1 browser tab has Live Sync active!)
-  const memRead = (exe, rva, off, len) => new Promise((resolve, reject) => {
-    execFile(liveMemExe, ['read', exe, rva.toString(16), off.toString(16), String(len)], { timeout: 300 }, (err, stdout) => {
-      if (err) return reject(err);
-      const hex = stdout.trim();
-      resolve(hex.length === len * 2 ? Buffer.from(hex, 'hex') : null);
-    });
-  });
-  const memWrite = (exe, rva, off, buf) => new Promise((resolve, reject) => {
-    execFile(liveMemExe, ['write', exe, rva.toString(16), off.toString(16), buf.toString('hex')], { timeout: 300 }, err => err ? reject(err) : resolve());
-  });
-
   async function pollOnce() {
     if (polling || !clients.size) return;
     polling = true;
+    scanTick++;
     try {
       const wanted = new Set([...clients].map(c => c.game).filter(Boolean));
-      // Galaxy: permission-free Luma `fs` service file
+      // 1. Galaxy: permission-free Luma `fs` service file (re-scan mod-data every 20 ticks to follow stage switches)
       if (!wanted.size || wanted.has('galaxy')) {
-        const poseFile = (galaxyDir && fs.existsSync(path.join(galaxyDir, 'live_pose.txt')) ? path.join(galaxyDir, 'live_pose.txt') : null)
-          || findFile(path.join(config.home, 'play', 'data'), 'live_pose.txt', 4);
-        if (poseFile) {
-          galaxyDir = path.dirname(poseFile);
+        let found = null;
+        if (!galaxyDir || (scanTick % 20) === 0 || !fs.existsSync(path.join(galaxyDir, 'live_pose.txt'))) {
+          found = findNewestFile(path.join(config.home, 'play', 'data', 'mod-data'), 'live_pose.txt', 2)
+            || findNewestFile(path.join(config.home, 'play', 'data'), 'live_pose.txt', 3);
+          if (found) galaxyDir = path.dirname(found.file);
+        }
+        const poseFile = galaxyDir ? path.join(galaxyDir, 'live_pose.txt') : null;
+        if (poseFile && fs.existsSync(poseFile)) {
           try {
             const st = fs.statSync(poseFile);
             if (Date.now() - st.mtimeMs < 4000) {
@@ -149,31 +222,28 @@ function createLiveBridge(config) {
           } catch (_) {}
         }
       }
-      // SM64 (sm64coopdx): Lua mod_storage live_pose
+      // 2. SM64 (sm64coopdx): Lua mod_storage live_pose
       if (wanted.has('sm64')) {
-        const sav = findFile(path.join(config.home, 'play-sm64coopdx'), 'level-editor.sav', 3)
-          || (process.env.APPDATA ? findFile(path.join(process.env.APPDATA, 'sm64coopdx', 'sav'), 'level-editor.sav', 2) : null);
-        if (sav) {
+        const found = findNewestFile(path.join(config.home, 'play-sm64coopdx'), 'level-editor.sav', 3)
+          || (process.env.APPDATA ? findNewestFile(path.join(process.env.APPDATA, 'sm64coopdx', 'sav'), 'level-editor.sav', 2) : null);
+        if (found && Date.now() - found.mtimeMs < 5000) {
           try {
-            const st = fs.statSync(sav);
-            if (Date.now() - st.mtimeMs < 5000) {
-              const m = /^live_pose=(.+)$/m.exec(fs.readFileSync(sav, 'utf8'));
-              if (m) {
-                const nums = m[1].trim().split(/\s+/).map(Number);
-                if (nums.length >= 6 && nums.every(Number.isFinite)) {
-                  publish('sm64', { stage: `${nums[0]}-${nums[1]}`, position: [nums[2], nums[3], nums[4]], rotation: [0, nums[5], 0] });
-                }
+            const m = /^live_pose=(.+)$/m.exec(fs.readFileSync(found.file, 'utf8'));
+            if (m) {
+              const nums = m[1].trim().split(/\s+/).map(Number);
+              if (nums.length >= 6 && nums.every(Number.isFinite)) {
+                publish('sm64', { stage: `${nums[0]}-${nums[1]}`, position: [nums[2], nums[3], nums[4]], rotation: [0, nums[5], 0] });
               }
             }
           } catch (_) {}
         }
       }
-      // Sunshine (sms.exe): live_mem.exe reading gpMarioOriginal->mTranslation (offset 0x18 on x64)
-      if (wanted.has('sunshine') && fs.existsSync(liveMemExe) && config.sunshinePort && fs.existsSync(config.sunshinePort)) {
+      // 3. Sunshine (sms.exe): persistent live_mem.exe daemon (<0.1 ms/poll)
+      if (wanted.has('sunshine') && config.sunshinePort && fs.existsSync(config.sunshinePort)) {
         if (smsRva === null) smsRva = findCoffRva(config.sunshinePort, 'gpMarioOriginal') || 0;
         if (smsRva > 0) {
           try {
-            const buf = await memRead('sms.exe', smsRva, 0x18, 12);
+            const buf = await mem.read('sms.exe', smsRva, 0x18, 12);
             if (buf) {
               const pos = [buf.readFloatLE(0), buf.readFloatLE(4), buf.readFloatLE(8)];
               if (pos.every(v => Number.isFinite(v) && Math.abs(v) < 1e7)) publish('sunshine', { stage: 'sms', position: pos, rotation: [0, 0, 0] });
@@ -181,14 +251,14 @@ function createLiveBridge(config) {
           } catch (_) {}
         }
       }
-      // SM64 DS (melonDS ARM9 GDB stub): read PLAYER_ARR[0] pointer at 0x0209a47c -> pos at +0x60 (3 x s32 fixed 20.12)
+      // 4. SM64 DS (melonDS): persistent ARM9 GDB stub connection
       if (wanted.has('sm64ds')) {
         try {
-          const ptrHex = await gdbQuery(gdbPort, 'm209a47c,4', 250);
+          const ptrHex = await gdb.query('m209a47c,4', 200);
           if (ptrHex && ptrHex.length === 8) {
             const ptr = Buffer.from(ptrHex, 'hex').readUInt32LE(0);
             if (ptr >= 0x02000000 && ptr < 0x02400000) {
-              const posHex = await gdbQuery(gdbPort, `m${(ptr + 0x60).toString(16)},c`, 250);
+              const posHex = await gdb.query(`m${(ptr + 0x60).toString(16)},c`, 200);
               if (posHex && posHex.length === 24) {
                 const b = Buffer.from(posHex, 'hex');
                 const pos = [b.readInt32LE(0) / 4096, b.readInt32LE(4) / 4096, b.readInt32LE(8) / 4096];
@@ -202,8 +272,8 @@ function createLiveBridge(config) {
   }
 
   function syncTimer() {
-    if (clients.size && !pollTimer) { pollTimer = setInterval(pollOnce, 80); pollTimer.unref(); pollOnce(); }
-    else if (!clients.size && pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    if (clients.size && !pollTimer) { pollTimer = setInterval(pollOnce, 40); pollTimer.unref(); pollOnce(); }
+    else if (!clients.size && pollTimer) { clearInterval(pollTimer); pollTimer = null; gdb.close(); }
   }
 
   function attachStream(request, response, game) {
@@ -226,17 +296,21 @@ function createLiveBridge(config) {
         const port = states.galaxy?.port || livePort + 1;
         liveUdp.send(Buffer.from(`${text}\n`, 'utf8'), port, '127.0.0.1');
       }
+      if (!galaxyDir) {
+        const found = findNewestFile(path.join(config.home, 'play', 'data', 'mod-data'), 'live_pose.txt', 2);
+        if (found) galaxyDir = path.dirname(found.file);
+      }
       if (galaxyDir) {
         try { fs.writeFileSync(path.join(galaxyDir, 'live_cmd.txt'), `${text}\n`); } catch (_) {}
       }
       return { ok: true, transport: galaxyDir ? 'fs+udp' : 'udp' };
     }
-    if (game === 'sunshine' && parts[0] === 'tp' && parts.length >= 4 && fs.existsSync(liveMemExe)) {
+    if (game === 'sunshine' && parts[0] === 'tp' && parts.length >= 4) {
       if (smsRva === null && config.sunshinePort) smsRva = findCoffRva(config.sunshinePort, 'gpMarioOriginal') || 0;
       if (!smsRva) throw new Error('gpMarioOriginal symbol not found in sms.exe.');
       const buf = Buffer.alloc(12);
       buf.writeFloatLE(Number(parts[1]), 0); buf.writeFloatLE(Number(parts[2]), 4); buf.writeFloatLE(Number(parts[3]), 8);
-      await memWrite('sms.exe', smsRva, 0x18, buf);
+      await mem.write('sms.exe', smsRva, 0x18, buf);
       return { ok: true, transport: 'mem' };
     }
     if (game === 'sm64ds' && parts[0] === 'tp' && parts.length >= 4) {
@@ -246,13 +320,13 @@ function createLiveBridge(config) {
       buf.writeInt32LE(Math.round(Number(parts[1]) * 4096), 0);
       buf.writeInt32LE(Math.round(Number(parts[2]) * 4096), 4);
       buf.writeInt32LE(Math.round(Number(parts[3]) * 4096), 8);
-      await gdbQuery(gdbPort, `M${(ptr + 0x60).toString(16)},c:${buf.toString('hex')}`, 400);
+      await gdb.query(`M${(ptr + 0x60).toString(16)},c:${buf.toString('hex')}`, 400);
       return { ok: true, transport: 'gdb' };
     }
     return { ok: false, note: `Live command "${parts[0]}" is not supported for ${game}.` };
   }
 
-  return { attachStream, sendCommand, close() { if (pollTimer) clearInterval(pollTimer); try { liveUdp?.close(); } catch (_) {} } };
+  return { attachStream, sendCommand, close() { if (pollTimer) clearInterval(pollTimer); mem.close(); gdb.close(); try { liveUdp?.close(); } catch (_) {} } };
 }
 
 module.exports = { createLiveBridge, findCoffRva, gdbPacket };

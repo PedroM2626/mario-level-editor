@@ -576,7 +576,7 @@
 
   // --- Live Sync (Unity-style real-time tracking & live editing for all 4 games) ---
   let liveOn = false, liveSource = null, liveLastAt = 0, liveTimer = null;
-  const liveBtn = $('gx-live'), liveDot = $('gx-live-dot'), liveFollowWrap = $('gx-live-follow-wrap'), liveFollow = $('gx-live-follow'), liveTp = $('gx-live-tp');
+  const liveBtn = $('gx-live'), liveDot = $('gx-live-dot'), liveCoords = $('gx-live-coords'), liveFollowWrap = $('gx-live-follow-wrap'), liveFollow = $('gx-live-follow'), liveTp = $('gx-live-tp');
   async function sendLiveCmd(cmd) {
     try {
       const res = await fetch('/api/live/cmd', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-level-editor': '1' }, body: JSON.stringify({ game: window.sms.game, cmd }) });
@@ -587,6 +587,7 @@
     liveOn = Boolean(on);
     liveBtn?.classList.toggle('gx-live-on', liveOn);
     if (liveFollowWrap) liveFollowWrap.hidden = !liveOn;
+    if (liveCoords) { liveCoords.hidden = !liveOn; liveCoords.textContent = liveOn ? 'waiting for game…' : ''; }
     if (liveTp) liveTp.hidden = !liveOn || window.sms.game === 'sm64';
     if (!liveOn) {
       liveSource?.close(); liveSource = null;
@@ -601,10 +602,16 @@
         const pose = JSON.parse(ev.data);
         liveLastAt = Date.now();
         liveDot?.classList.add('connected');
+        if (liveCoords && pose.position) liveCoords.textContent = pose.position.map(v => Math.round(v)).join(', ');
         editor()?.livePose(pose, Boolean(liveFollow?.checked));
       } catch (_) {}
     };
-    liveTimer = setInterval(() => { if (Date.now() - liveLastAt > 3000) liveDot?.classList.remove('connected'); }, 1000);
+    liveTimer = setInterval(() => {
+      if (Date.now() - liveLastAt > 3000) {
+        liveDot?.classList.remove('connected');
+        if (liveCoords) liveCoords.textContent = 'waiting for game…';
+      }
+    }, 1000);
     editor()?.flash('Live Sync enabled: play the stage to track Mario in real time.');
   }
   liveBtn?.addEventListener('click', () => setLive(!liveOn));
