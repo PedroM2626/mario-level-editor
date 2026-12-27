@@ -347,41 +347,68 @@
     });
   }
 
-  // --- Stage search filter (#gx-level-search -> #world-level) ---
-  let allStageGroups = null;
+  // --- Unified searchable stage selector (#gx-level-search + #gx-level-menu -> hidden #world-level) ---
+  let allStageGroups = null, menuItems = [], menuFocus = -1;
   const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-  const levelSelect = $('world-level'), levelSearch = $('gx-level-search');
+  const levelSelect = $('world-level'), levelSearch = $('gx-level-search'), levelMenu = $('gx-level-menu');
+  const currentStageLabel = () => levelSelect?.selectedOptions?.[0]?.textContent || '';
   function snapshotLevels() {
-    if (allStageGroups || !levelSelect || !levelSelect.options.length) return;
-    allStageGroups = [...levelSelect.children].map(el => el.tagName === 'OPTGROUP'
-      ? { label: el.label, options: [...el.options].map(o => ({ value: o.value, text: o.textContent })) }
-      : { label: null, options: [{ value: el.value, text: el.textContent }] });
+    if (!levelSelect || !levelSelect.options.length) return;
+    if (!allStageGroups) {
+      allStageGroups = [...levelSelect.children].map(el => el.tagName === 'OPTGROUP'
+        ? { label: el.label, options: [...el.options].map(o => ({ value: o.value, text: o.textContent })) }
+        : { label: null, options: [{ value: el.value, text: el.textContent }] });
+    }
+    if (levelSearch && document.activeElement !== levelSearch) levelSearch.value = currentStageLabel();
   }
-  function filterLevels() {
+  function pickStage(value) {
+    if (!value || !levelSelect) return;
+    levelMenu.hidden = true;
+    if (levelSelect.value !== value) {
+      levelSelect.value = value;
+      levelSelect.dispatchEvent(new Event('change'));
+    }
+    levelSearch.value = currentStageLabel();
+    levelSearch.blur();
+  }
+  function renderLevelMenu(query) {
     snapshotLevels();
-    if (!allStageGroups) return;
-    const q = norm(levelSearch.value.trim()), cur = levelSelect.value;
-    levelSelect.replaceChildren();
-    let count = 0;
+    if (!allStageGroups || !levelMenu) return;
+    const q = norm(query.trim()), cur = levelSelect.value;
+    levelMenu.replaceChildren();
+    menuItems = [];
     for (const g of allStageGroups) {
       const hits = g.options.filter(o => !q || norm(`${g.label || ''} ${o.text} ${o.value}`).includes(q));
       if (!hits.length) continue;
-      count += hits.length;
-      if (g.label) {
-        const og = make('optgroup', { label: g.label }, ...hits.map(o => new Option(o.text, o.value)));
-        levelSelect.append(og);
-      } else levelSelect.append(...hits.map(o => new Option(o.text, o.value)));
+      if (g.label) levelMenu.append(make('h4', { textContent: g.label }));
+      for (const o of hits) {
+        const btn = make('button', { type: 'button', className: `gx-level-item${o.value === cur ? ' active' : ''}`, textContent: o.text });
+        btn.addEventListener('mousedown', event => { event.preventDefault(); pickStage(o.value); });
+        levelMenu.append(btn);
+        menuItems.push({ btn, value: o.value });
+      }
     }
-    if (!count) levelSelect.append(new Option('No matching stage', ''));
-    else if ([...levelSelect.options].some(o => o.value === cur)) levelSelect.value = cur;
+    menuFocus = menuItems.length ? (q ? 0 : Math.max(0, menuItems.findIndex(x => x.value === cur))) : -1;
+    if (!menuItems.length) levelMenu.append(make('p', { className: 'helper', textContent: 'No matching stage' }));
+    else highlightMenu(false);
+    levelMenu.hidden = false;
   }
-  if (levelSearch && levelSelect) {
-    levelSearch.addEventListener('input', filterLevels);
+  function highlightMenu(scroll = true) {
+    menuItems.forEach((x, i) => x.btn.classList.toggle('focus', i === menuFocus));
+    if (scroll && menuItems[menuFocus]) menuItems[menuFocus].btn.scrollIntoView({ block: 'nearest' });
+  }
+  if (levelSearch && levelSelect && levelMenu) {
+    levelSearch.addEventListener('focus', () => { levelSearch.select(); renderLevelMenu(''); });
+    levelSearch.addEventListener('input', () => renderLevelMenu(levelSearch.value));
+    levelSearch.addEventListener('blur', () => { setTimeout(() => { levelMenu.hidden = true; levelSearch.value = currentStageLabel(); }, 120); });
     levelSearch.addEventListener('keydown', event => {
       event.stopPropagation();
-      if (event.key === 'Enter' && levelSelect.value) { levelSelect.dispatchEvent(new Event('change')); }
-      if (event.key === 'Escape') { levelSearch.value = ''; filterLevels(); }
+      if (event.key === 'ArrowDown') { event.preventDefault(); if (levelMenu.hidden) renderLevelMenu(''); else if (menuItems.length) { menuFocus = (menuFocus + 1) % menuItems.length; highlightMenu(); } }
+      else if (event.key === 'ArrowUp') { event.preventDefault(); if (menuItems.length) { menuFocus = (menuFocus - 1 + menuItems.length) % menuItems.length; highlightMenu(); } }
+      else if (event.key === 'Enter') { event.preventDefault(); if (menuItems[menuFocus]) pickStage(menuItems[menuFocus].value); }
+      else if (event.key === 'Escape') { levelMenu.hidden = true; levelSearch.value = currentStageLabel(); levelSearch.blur(); }
     });
+    levelSelect.addEventListener('change', () => { if (document.activeElement !== levelSearch) levelSearch.value = currentStageLabel(); });
   }
 
   // --- Stage options: skybox/background, starting lives, return to stage on Game Over ---

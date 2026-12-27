@@ -67,7 +67,7 @@ function page(launcher) {
   if (from < 0 || to < 0) throw new Error('The launcher\'s page has no World editor.');
   const put = (text, mark, added) => { if (text.split(mark).length !== 2) throw new Error(`The launcher's World editor page has changed: ${mark}`); return text.replace(mark, () => added); };
   let section = html.slice(from, to + 10);
-  section = put(section, '<select id="world-level"', '<input id="gx-level-search" class="world-search gx-level-search" type="search" placeholder="Search stage…" spellcheck="false" aria-label="Search stages"><select id="world-level"');
+  section = put(section, '<select id="world-level"', '<div class="gx-stage-combo"><input id="gx-level-search" class="gx-level-search" type="search" placeholder="Choose or search stage…" autocomplete="off" spellcheck="false" aria-label="Choose or search stage"><div id="gx-level-menu" class="gx-level-menu" hidden></div></div><select id="world-level" hidden');
   section = put(section, '<span class="world-toolbar-spacer"></span>', `${GALAXY_TOOLS}<span class="world-toolbar-spacer"></span>`);
   section = put(section, '<button id="world-revert"', '<div id="gx-stage-opts"></div><button id="world-revert"');
   section = put(section, '<div id="world-piece-fields"', `${PROPERTIES}<div id="world-piece-fields"`);
