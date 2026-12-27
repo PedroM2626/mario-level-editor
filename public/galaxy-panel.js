@@ -262,6 +262,10 @@
       sendLiveCmd(`${field === 'physics2' ? 'luigi' : 'number'} ${key} ${index} ${Number(value).toFixed(6)}`);
     } else if (window.sms.game === 'sm64ds' && liveOn && field === 'physics') {
       sendLiveCmd(`dsphys ${key} ${Number(value)}`);
+    } else if (window.sms.game === 'sm64' && liveOn && field === 'physics') {
+      const p = editor().project.physics || {};
+      const j = p.jump?.[0] ? p.jump[0] / 42 : 1, g = p.gravity?.[0] ? p.gravity[0] / 4 : 1, r = p.runSpeed?.[0] ? p.runSpeed[0] / 32 : 1;
+      sendLiveCmd(`sm64phys ${j.toFixed(4)} ${g.toFixed(4)} ${r.toFixed(4)}`);
     }
   };
 
@@ -467,7 +471,7 @@
       const n = Number(raw);
       if (!Number.isInteger(n) || n < 1 || n > 99) { editor().flash('Lives must be a whole number from 1 to 99.', true); livesInput.value = project.lives ? String(project.lives) : ''; return; }
       editor().change('Starting lives', () => { if (n === DEFAULT_LIVES) delete editor().project.lives; else editor().project.lives = n; });
-      if (galaxy && liveOn) sendLiveCmd(`lives ${n}`);
+      if ((galaxy || window.sms.game === 'sm64') && liveOn) sendLiveCmd(`lives ${n}`);
     });
     rows.push(make('label', { className: 'gx-row', title: `Starting lives for this stage (default: ${DEFAULT_LIVES})` }, make('span', { textContent: 'Starting lives' }), livesInput));
     const retryCheck = make('input', { type: 'checkbox', checked: Boolean(project.retry) });
@@ -591,7 +595,7 @@
     liveBtn?.classList.toggle('gx-live-on', liveOn);
     if (liveFollowWrap) liveFollowWrap.hidden = !liveOn;
     if (liveCoords) { liveCoords.hidden = !liveOn; liveCoords.textContent = liveOn ? 'waiting for game…' : ''; }
-    if (liveTp) liveTp.hidden = !liveOn || window.sms.game === 'sm64';
+    if (liveTp) liveTp.hidden = !liveOn;
     if (!liveOn) {
       liveSource?.close(); liveSource = null;
       if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
@@ -658,5 +662,24 @@
     }, 35);
   }
 
-  window.smsGalaxy = { plain, hides, standing, carried, inspect, liveDrag, star: () => star };
+  function syncLiveMode(modes) {
+    if (!liveOn) return;
+    const plat = Number(modes?.platform ?? 1), enemy = Number(modes?.enemy ?? 1), grav = Number(modes?.gravity ?? 1), jump = Number(modes?.jump ?? 1), run = Number(modes?.run ?? 1);
+    if (galaxy) {
+      sendLiveCmd(`pace ${plat.toFixed(3)}`);
+      if (grav !== 1) sendLiveCmd(`number mGravityJumping 0 ${(0.72 * grav).toFixed(6)}`);
+      if (jump !== 1) sendLiveCmd(`number mJumpHeight 0 ${(21.0 * jump).toFixed(6)}`);
+      if (run !== 1) sendLiveCmd(`number mWalkSpeed 0 ${(13.0 * run).toFixed(6)}`);
+    } else if (window.sms.game === 'sm64') {
+      sendLiveCmd(`sm64phys ${jump.toFixed(4)} ${grav.toFixed(4)} ${run.toFixed(4)}`);
+      sendLiveCmd(`pace ${plat.toFixed(3)} ${enemy.toFixed(3)} -1`);
+    } else if (window.sms.game === 'sm64ds') {
+      sendLiveCmd(`dsphys groundPace ${plat}`);
+      sendLiveCmd(`dsphys enemyPace ${enemy}`);
+      sendLiveCmd(`dsphys jump ${(42 * jump).toFixed(2)}`);
+      sendLiveCmd(`dsphys runMario ${(36 * run).toFixed(2)}`);
+    }
+  }
+
+  window.smsGalaxy = { plain, hides, standing, carried, inspect, liveDrag, syncLiveMode, star: () => star };
 })();

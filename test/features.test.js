@@ -285,6 +285,8 @@ test('sm64-coop: generates valid Lua mod for sm64coopdx with warp, physics, live
   assert.match(lua, /UNLOCK_CAPS = true/);
   assert.match(lua, /SAVE_FLAG_HAVE_WING_CAP/);
   assert.match(lua, /"id_bhvGoomba",E_MODEL_GOOMBA,500,100,-200/);
+  assert.match(lua, /ensure_live_box/);
+  assert.match(lua, /PLAT_PACE/);
   assert.match(lua, /mod_storage_save\("live_pose"/);
   assert.match(lua, /spawn_non_sync_object/);
   assert.match(lua, /JUMP_SCALE = 1\.5000/);

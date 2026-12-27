@@ -18,6 +18,7 @@
     next.modes ||= {};
     change(next);
     editor().change('Modes', () => { editor().project.challenge = next; });
+    window.smsGalaxy?.syncLiveMode?.(next.modes || {});
     render();
     tell();
   }
@@ -102,7 +103,7 @@
       make('h3', { textContent: 'Ready-made' }), ...READY.map(([name, title, modes]) => button(name, title, () => put(c => { c.modes = { ...c.modes, ...Object.fromEntries(Object.entries(modes).filter(([id]) => offers.modes.find(m => m.id === id).count)) }; }), 'gx-table')),
       make('h3', { textContent: 'Share' }), button('Copy the challenge code', 'The stage, its modes and seed: your own edits are not in it', async () => { const code = await window.sms.ask('code', editor().project); await navigator.clipboard.writeText(code).catch(() => window.prompt('The code:', code)); editor().flash('Challenge code copied. It has the modes and the randomizer, not your own edits.'); }, 'gx-table'),
       button('Use a code…', 'Of this same stage', useCode, 'gx-table'), make('h3', { textContent: 'More' }), button('Keep as edits of the level', 'Shows them in the 3D view, to change one by one', keep, 'gx-table'),
-      button('Turn everything off', 'The level as you edited it', () => { editor().change('Modes off', () => { delete editor().project.challenge; }); render(); }, 'gx-table'));
+      button('Turn everything off', 'The level as you edited it', () => { editor().change('Modes off', () => { delete editor().project.challenge; }); window.smsGalaxy?.syncLiveMode?.({}); render(); }, 'gx-table'));
     try { offers = await window.sms.ask('offers', editor().project); render(); tell(); } catch (error) { main.replaceChildren(make('p', { className: 'gx-error', textContent: error.message })); }
   });
   dialog.addEventListener('close', () => { $('gx-dialog-search').hidden = false; });

@@ -103,6 +103,21 @@ function createMemDaemon(exePath) {
       const res = await ask(`write ${exe} ${rva.toString(16)} ${off.toString(16)} ${data.toString('hex')}`);
       if (!res.startsWith('OK')) throw new Error(res || 'write failed');
     },
+    async scan(exe, patternBuf) {
+      const res = await ask(`scan ${exe} ${patternBuf.toString('hex')}`, 1500);
+      if (!res.startsWith('OK ')) return null;
+      return res.slice(3).trim();
+    },
+    async sread(exe, off, len) {
+      const res = await ask(`sread ${exe} ${off.toString(16)} ${len}`);
+      if (!res.startsWith('OK ')) return null;
+      const hex = res.slice(3).trim();
+      return hex.length === len * 2 ? Buffer.from(hex, 'hex') : null;
+    },
+    async swrite(exe, off, data) {
+      const res = await ask(`swrite ${exe} ${off.toString(16)} ${data.toString('hex')}`);
+      if (!res.startsWith('OK')) throw new Error(res || 'swrite failed');
+    },
     close() { if (proc) { try { proc.stdin.write('quit\n'); } catch (_) {} try { proc.kill(); } catch (_) {} proc = null; } },
   };
 }
@@ -159,6 +174,9 @@ function createLiveBridge(config) {
   const states = { galaxy: null, sunshine: null, sm64: null, sm64ds: null };
   const lastSig = { galaxy: '', sunshine: '', sm64: '', sm64ds: '' };
   let liveUdp = null, galaxyDir = null, smsRva = null, pollTimer = null, polling = false, scanTick = 0;
+  let sm64Scanned = false, sm64LastScan = 0, sm64CmdSeq = 1;
+  const SM64_MAGIC = Buffer.alloc(12);
+  SM64_MAGIC.writeFloatLE(13579.25, 0); SM64_MAGIC.writeFloatLE(-24680.5, 4); SM64_MAGIC.writeFloatLE(31415.75, 8);
   const livePort = (config.port || 8765) + 1;
   const mem = createMemDaemon(path.join(config.home, 'live_mem.exe'));
   const gdb = createGdbClient(config.dsGdbPort || 3333);
@@ -222,20 +240,46 @@ function createLiveBridge(config) {
           } catch (_) {}
         }
       }
-      // 2. SM64 (sm64coopdx): Lua mod_storage live_pose
+      // 2. SM64 (sm64coopdx): RAM mailbox object (<0.05 ms/poll) with level-editor.sav fallback
       if (wanted.has('sm64')) {
-        const found = findNewestFile(path.join(config.home, 'play-sm64coopdx'), 'level-editor.sav', 3)
-          || (process.env.APPDATA ? findNewestFile(path.join(process.env.APPDATA, 'sm64coopdx', 'sav'), 'level-editor.sav', 2) : null);
-        if (found && Date.now() - found.mtimeMs < 5000) {
-          try {
-            const m = /^live_pose=(.+)$/m.exec(fs.readFileSync(found.file, 'utf8'));
-            if (m) {
-              const nums = m[1].trim().split(/\s+/).map(Number);
-              if (nums.length >= 6 && nums.every(Number.isFinite)) {
-                publish('sm64', { stage: `${nums[0]}-${nums[1]}`, position: [nums[2], nums[3], nums[4]], rotation: [0, nums[5], 0] });
+        let gotRam = false;
+        try {
+          if (!sm64Scanned && Date.now() - sm64LastScan > 1500) {
+            sm64LastScan = Date.now();
+            sm64Scanned = Boolean(await mem.scan('sm64coopdx.exe', SM64_MAGIC));
+          }
+          if (sm64Scanned) {
+            const magicCheck = await mem.sread('sm64coopdx.exe', 0, 12);
+            if (!magicCheck || !magicCheck.equals(SM64_MAGIC)) {
+              sm64Scanned = false;
+            } else {
+              const posBuf = await mem.sread('sm64coopdx.exe', 0xc4, 12);
+              const yawBuf = await mem.sread('sm64coopdx.exe', 0x34, 4);
+              if (posBuf) {
+                const pos = [posBuf.readFloatLE(0), posBuf.readFloatLE(4), posBuf.readFloatLE(8)];
+                const yaw = yawBuf ? (yawBuf.readInt32LE(0) * 360) / 65536 : 0;
+                if (pos.every(v => Number.isFinite(v) && Math.abs(v) < 1e6)) {
+                  publish('sm64', { stage: 'sm64', position: pos, rotation: [0, yaw, 0] });
+                  gotRam = true;
+                }
               }
             }
-          } catch (_) {}
+          }
+        } catch (_) { sm64Scanned = false; }
+        if (!gotRam) {
+          const found = findNewestFile(path.join(config.home, 'play-sm64coopdx'), 'level-editor.sav', 3)
+            || (process.env.APPDATA ? findNewestFile(path.join(process.env.APPDATA, 'sm64coopdx', 'sav'), 'level-editor.sav', 2) : null);
+          if (found && Date.now() - found.mtimeMs < 5000) {
+            try {
+              const m = /^live_pose=(.+)$/m.exec(fs.readFileSync(found.file, 'utf8'));
+              if (m) {
+                const nums = m[1].trim().split(/\s+/).map(Number);
+                if (nums.length >= 6 && nums.every(Number.isFinite)) {
+                  publish('sm64', { stage: `${nums[0]}-${nums[1]}`, position: [nums[2], nums[3], nums[4]], rotation: [0, nums[5], 0] });
+                }
+              }
+            } catch (_) {}
+          }
         }
       }
       // 3. Sunshine (sms.exe): persistent live_mem.exe daemon (<0.1 ms/poll)
@@ -304,6 +348,25 @@ function createLiveBridge(config) {
         try { fs.writeFileSync(path.join(galaxyDir, 'live_cmd.txt'), `${text}\n`); } catch (_) {}
       }
       return { ok: true, transport: galaxyDir ? 'fs+udp' : 'udp' };
+    }
+    if (game === 'sm64') {
+      if (!sm64Scanned) sm64Scanned = Boolean(await mem.scan('sm64coopdx.exe', SM64_MAGIC));
+      if (!sm64Scanned) return { ok: false, note: 'sm64coopdx live mailbox not found (start the stage with Play first).' };
+      const sendBox = async (kind, v0, v1, v2) => {
+        sm64CmdSeq = (sm64CmdSeq % 50000) + 1;
+        const buf = Buffer.alloc(16);
+        buf.writeFloatLE(Number(v0) || 0, 0);
+        buf.writeFloatLE(Number(v1) || 0, 4);
+        buf.writeFloatLE(Number(v2) || 0, 8);
+        buf.writeFloatLE(sm64CmdSeq * 16 + kind, 12);
+        await mem.swrite('sm64coopdx.exe', 0x0c, buf);
+        return { ok: true, transport: 'sm64-mailbox' };
+      };
+      if (parts[0] === 'tp' && parts.length >= 4) return sendBox(1, parts[1], parts[2], parts[3]);
+      if (parts[0] === 'sm64phys' && parts.length >= 4) return sendBox(2, parts[1], parts[2], parts[3]);
+      if (parts[0] === 'pace' && parts.length >= 2) return sendBox(3, parts[1], parts[2] ?? -1, parts[3] ?? -1);
+      if (parts[0] === 'lives' && parts.length >= 2) return sendBox(3, -1, -1, parts[1]);
+      return { ok: false, note: `Unknown sm64 live command "${parts[0]}".` };
     }
     if (game === 'sunshine' && parts[0] === 'tp' && parts.length >= 4) {
       if (smsRva === null && config.sunshinePort) smsRva = findCoffRva(config.sunshinePort, 'gpMarioOriginal') || 0;

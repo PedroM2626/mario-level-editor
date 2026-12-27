@@ -18,8 +18,11 @@ static const LumaNetLocalService* net = 0;
 static LumaHandle live_sock = 0;
 static uint16_t live_editor_port = 8766;
 static int fs_write_busy = 0, fs_read_busy = 0;
+static float platform_pace = 1.0f;
+static float rail_accum = 0.0f;
+static int rail_steps = 1, in_rail_hook = 0;
 
-static const LumaFunction *fn_change_stage, *fn_create_file, *fn_load_file, *fn_save_busy, *fn_stage_name, *fn_swing, *fn_constant, *fn_clip_holder, *fn_base_matrix, *fn_shadow_matrix, *fn_get_left, *fn_add_left, *fn_player_pos, *fn_player_rot, *fn_set_player_pos;
+static const LumaFunction *fn_change_stage, *fn_create_file, *fn_load_file, *fn_save_busy, *fn_stage_name, *fn_swing, *fn_constant, *fn_clip_holder, *fn_base_matrix, *fn_shadow_matrix, *fn_get_left, *fn_add_left, *fn_player_pos, *fn_player_rot, *fn_set_player_pos, *fn_rail_move;
 
 #define SETTINGS_ROOM 65536
 __declspec(dllexport) struct { char mark[16]; char text[SETTINGS_ROOM]; char end[16]; } settings = {"@LEVEL-SETTINGS", "", "@SETTINGS-END"};
@@ -117,6 +120,12 @@ static void apply_command(const char* p, const char* end) {
             void* ca[3] = {0, (void*)&name, &sc};
             fn_change_stage->invoke(ca, 0);
         }
+    } else if (same(kind, "pace")) {
+        p = word(p, end, a, sizeof(a));
+        float mult = (float)number(a);
+        if (mult < 0.0f) mult = 0.0f;
+        if (mult > 8.0f) mult = 8.0f;
+        platform_pace = mult;
     }
 }
 
@@ -234,9 +243,29 @@ static int busy(void) {
     return result;
 }
 
+static int32_t on_rail_move(LumaCall* call, void* user) {
+    (void)user;
+    if (in_rail_hook || platform_pace == 1.0f) return 0;
+    if (rail_steps <= 0) return 1; /* skip this frame (freeze or slow-motion) */
+    if (rail_steps > 1 && fn_rail_move) {
+        in_rail_hook = 1;
+        for (int i = 1; i < rail_steps; i++) fn_rail_move->invoke(call->args, 0);
+        in_rail_hook = 0;
+    }
+    return 0;
+}
+
 static int32_t on_frame(LumaCall* call, void* user) {
     (void)call; (void)user;
     frames++;
+    if (platform_pace != 1.0f) {
+        rail_accum += platform_pace;
+        rail_steps = (int)rail_accum;
+        rail_accum -= (float)rail_steps;
+    } else {
+        rail_steps = 1;
+        rail_accum = 0.0f;
+    }
     const char* now = 0;
     fn_stage_name->invoke(0, &now);
     if (now && now[0] && !same(now, "Boot") && !same(now, "FileSelect")) {
@@ -385,6 +414,7 @@ static const LumaImport imports[] = {
     LUMA_FUNCTION(fn_player_pos, "MR::getPlayerPos", "Vec3f *()"),
     LUMA_FUNCTION(fn_player_rot, "MR::getPlayerRotate", "Vec3f *()"),
     LUMA_FUNCTION(fn_set_player_pos, "MR::setPlayerPos", "void(const Vec3f &)"),
+    LUMA_FUNCTION(fn_rail_move, "RailRider::move", "void()"),
     LUMA_FUNCTION(fn_constant, "setMarioConstant", "bool(s32, const char *, s32, f32)"),
     LUMA_FUNCTION(fn_clip_holder, "MR::isExistClipAreaHolder", "bool()"),
     LUMA_FUNCTION(fn_base_matrix, "LiveActor::getBaseMtx", "MtxPtr() const"),
@@ -396,6 +426,7 @@ static const LumaImport imports[] = {
     LUMA_HOOK_ON("MR::startStageBGMFromStageName", "SoundHandle *(const char *, const char *, s32)", LUMA_BEFORE, on_music),
     LUMA_HOOK_ON("ChangeBgmCube::movement", "void()", LUMA_BEFORE, on_music_place),
     LUMA_HOOK_ON("GameSystem::update", "void()", LUMA_AFTER, on_frame),
+    LUMA_HOOK_ON("RailRider::move", "void()", LUMA_BEFORE, on_rail_move),
     LUMA_HOOK_ON("MR::getJapaneseObjectName", "const char *(const char *)", LUMA_BEFORE, on_object),
 };
 
