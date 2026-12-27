@@ -65,24 +65,30 @@ const GECKO_60FPS = {
 };
 
 // The emulator's own folder: the player's buttons and picture settings are copied once, the rest is ours.
-function profile(folder, owner, gameId) {
+function profile(folder, owner, gameId, { fps60 = true, volume = 100 } = {}) {
   const config = path.join(folder, 'Config');
   fs.mkdirSync(config, { recursive: true });
   for (const name of ['GCPadNew.ini', 'GFX.ini', 'Hotkeys.ini']) if (!fs.existsSync(path.join(config, name)) && owner && fs.existsSync(path.join(owner, 'Config', name))) fs.copyFileSync(path.join(owner, 'Config', name), path.join(config, name));
-  const main = path.join(config, 'Dolphin.ini');
+  const main = path.join(config, 'Dolphin.ini'), vol = Math.max(0, Math.min(100, Math.round(Number(volume) || 0)));
   if (!fs.existsSync(main)) fs.writeFileSync(main, ini({
     Interface: { ConfirmStop: 'False', UsePanicHandlers: 'True' }, Display: { RenderToMain: 'False', RenderWindowWidth: 1280, RenderWindowHeight: 960 },
-    Core: { SkipIPL: 'True', SIDevice0: 6, SlotA: 8, SlotB: 255, EnableCheats: 'True', PAL60: 'True' }, Analytics: { Enabled: 'False', PermissionAsked: 'True' }, AutoUpdate: { UpdateTrack: '' } }));
+    Core: { SkipIPL: 'True', SIDevice0: 6, SlotA: 8, SlotB: 255, EnableCheats: fps60 ? 'True' : 'False', PAL60: fps60 ? 'True' : 'False' },
+    DSP: { Volume: String(vol) },
+    Analytics: { Enabled: 'False', PermissionAsked: 'True' }, AutoUpdate: { UpdateTrack: '' } }));
   else {
-    let text = fs.readFileSync(main, 'utf8').replace(/^EnableCheats\s*=\s*False\b/m, 'EnableCheats = True');
-    if (!/^PAL60\s*=/m.test(text) && /^\[Core\]/m.test(text)) text = text.replace(/^\[Core\]/m, '[Core]\nPAL60 = True');
+    let text = fs.readFileSync(main, 'utf8')
+      .replace(/^EnableCheats\s*=\s*\w+/m, `EnableCheats = ${fps60 ? 'True' : 'False'}`)
+      .replace(/^PAL60\s*=\s*\w+/m, `PAL60 = ${fps60 ? 'True' : 'False'}`);
+    if (!/^PAL60\s*=/m.test(text) && /^\[Core\]/m.test(text)) text = text.replace(/^\[Core\]/m, `[Core]\nPAL60 = ${fps60 ? 'True' : 'False'}`);
+    if (/^Volume\s*=/m.test(text)) text = text.replace(/^Volume\s*=\s*\d+/m, `Volume = ${vol}`);
+    else if (/^\[DSP\]/m.test(text)) text = text.replace(/^\[DSP\]/m, `[DSP]\nVolume = ${vol}`);
+    else text += `\n[DSP]\nVolume = ${vol}\n`;
     fs.writeFileSync(main, text);
   }
-  const code = GECKO_60FPS[gameId];
+  const code = GECKO_60FPS[gameId], games = path.join(folder, 'GameSettings'), file = path.join(games, `${gameId}.ini`);
   if (code) {
-    const games = path.join(folder, 'GameSettings');
     fs.mkdirSync(games, { recursive: true });
-    fs.writeFileSync(path.join(games, `${gameId}.ini`), `[Gecko]\n$60FPS\n${code.join('\n')}\n\n[Gecko_Enabled]\n$60FPS\n`);
+    fs.writeFileSync(file, fps60 ? `[Gecko]\n$60FPS\n${code.join('\n')}\n\n[Gecko_Enabled]\n$60FPS\n` : `[Gecko]\n$60FPS\n${code.join('\n')}\n\n[Gecko_Enabled]\n`);
   }
 }
 
@@ -109,10 +115,10 @@ function write({ disc, gameId, scene, area, episode, lives, data, dol, root }) {
   return start;
 }
 
-async function play({ dolphin, owner, root, ...level }) {
+async function play({ dolphin, owner, root, fps60 = true, volume = 100, ...level }) {
   if (!dolphin || !fs.existsSync(dolphin)) throw new Error('Set dolphin in .local/settings.json to your Dolphin.exe.');
   const start = write({ root, ...level }), user = path.join(root, 'user');
-  profile(user, owner, level.gameId);
+  profile(user, owner, level.gameId, { fps60, volume });
   const game = spawn(dolphin, ['--batch', '--user', user, '--exec', start], { cwd: root, detached: true, stdio: 'ignore' });
   let failed = null;
   game.on('error', error => { failed = error; });

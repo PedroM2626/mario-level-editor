@@ -347,19 +347,25 @@
     });
   }
 
-  // --- Unified searchable stage selector (#gx-level-search + #gx-level-menu -> hidden #world-level) ---
+  // --- Unified searchable stage selector (#gx-level-search + body-mounted #gx-level-menu -> hidden #world-level) ---
   let allStageGroups = null, menuItems = [], menuFocus = -1;
   const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-  const levelSelect = $('world-level'), levelSearch = $('gx-level-search'), levelMenu = $('gx-level-menu');
+  const levelSelect = $('world-level'), levelSearch = $('gx-level-search');
+  const levelMenu = make('div', { id: 'gx-level-menu', className: 'gx-level-menu', hidden: true });
+  document.body.append(levelMenu);
   const currentStageLabel = () => levelSelect?.selectedOptions?.[0]?.textContent || '';
   function snapshotLevels() {
     if (!levelSelect || !levelSelect.options.length) return;
-    if (!allStageGroups) {
-      allStageGroups = [...levelSelect.children].map(el => el.tagName === 'OPTGROUP'
-        ? { label: el.label, options: [...el.options].map(o => ({ value: o.value, text: o.textContent })) }
-        : { label: null, options: [{ value: el.value, text: el.textContent }] });
-    }
+    allStageGroups = [...levelSelect.children].map(el => el.tagName === 'OPTGROUP'
+      ? { label: el.label, options: [...el.options].map(o => ({ value: o.value, text: o.textContent })) }
+      : { label: null, options: [{ value: el.value, text: el.textContent }] });
     if (levelSearch && document.activeElement !== levelSearch) levelSearch.value = currentStageLabel();
+  }
+  function positionMenu() {
+    if (!levelSearch) return;
+    const rect = levelSearch.getBoundingClientRect();
+    levelMenu.style.left = `${Math.max(8, Math.min(window.innerWidth - 348, rect.left))}px`;
+    levelMenu.style.top = `${rect.bottom + 4}px`;
   }
   function pickStage(value) {
     if (!value || !levelSelect) return;
@@ -373,7 +379,7 @@
   }
   function renderLevelMenu(query) {
     snapshotLevels();
-    if (!allStageGroups || !levelMenu) return;
+    if (!allStageGroups) return;
     const q = norm(query.trim()), cur = levelSelect.value;
     levelMenu.replaceChildren();
     menuItems = [];
@@ -391,16 +397,21 @@
     menuFocus = menuItems.length ? (q ? 0 : Math.max(0, menuItems.findIndex(x => x.value === cur))) : -1;
     if (!menuItems.length) levelMenu.append(make('p', { className: 'helper', textContent: 'No matching stage' }));
     else highlightMenu(false);
+    positionMenu();
     levelMenu.hidden = false;
   }
   function highlightMenu(scroll = true) {
     menuItems.forEach((x, i) => x.btn.classList.toggle('focus', i === menuFocus));
     if (scroll && menuItems[menuFocus]) menuItems[menuFocus].btn.scrollIntoView({ block: 'nearest' });
   }
-  if (levelSearch && levelSelect && levelMenu) {
-    levelSearch.addEventListener('focus', () => { levelSearch.select(); renderLevelMenu(''); });
+  if (levelSearch && levelSelect) {
+    new MutationObserver(() => snapshotLevels()).observe(levelSelect, { childList: true, subtree: true });
+    const openAll = () => { levelSearch.select(); renderLevelMenu(''); };
+    levelSearch.addEventListener('focus', openAll);
+    levelSearch.addEventListener('click', event => { event.stopPropagation(); if (levelMenu.hidden) openAll(); });
     levelSearch.addEventListener('input', () => renderLevelMenu(levelSearch.value));
-    levelSearch.addEventListener('blur', () => { setTimeout(() => { levelMenu.hidden = true; levelSearch.value = currentStageLabel(); }, 120); });
+    levelSearch.addEventListener('blur', () => { setTimeout(() => { if (!levelMenu.matches(':hover')) { levelMenu.hidden = true; levelSearch.value = currentStageLabel(); } }, 150); });
+    document.addEventListener('mousedown', event => { if (!levelMenu.hidden && event.target !== levelSearch && !levelMenu.contains(event.target)) { levelMenu.hidden = true; levelSearch.value = currentStageLabel(); } });
     levelSearch.addEventListener('keydown', event => {
       event.stopPropagation();
       if (event.key === 'ArrowDown') { event.preventDefault(); if (levelMenu.hidden) renderLevelMenu(''); else if (menuItems.length) { menuFocus = (menuFocus + 1) % menuItems.length; highlightMenu(); } }
@@ -409,25 +420,21 @@
       else if (event.key === 'Escape') { levelMenu.hidden = true; levelSearch.value = currentStageLabel(); levelSearch.blur(); }
     });
     levelSelect.addEventListener('change', () => { if (document.activeElement !== levelSearch) levelSearch.value = currentStageLabel(); });
+    window.addEventListener('resize', () => { if (!levelMenu.hidden) positionMenu(); });
   }
 
-  // --- Stage options: skybox/background, starting lives, return to stage on Game Over ---
+  // --- Stage options + Global & Per-game Settings (#gx-settings dialog + #gx-stage-opts) ---
   const DEFAULT_LIVES = { galaxy: 4, sunshine: 4, sm64: 4, sm64ds: 4 }[window.sms.game] || 4;
   let skiesList = null, skiesLoading = false;
-  function renderStageOpts() {
-    snapshotLevels();
-    const box = $('gx-stage-opts'), project = editor()?.project;
-    if (!box || !project) return;
-    if (!skiesList && !skiesLoading) {
-      skiesLoading = true;
-      window.sms.ask('skies').then(list => { skiesList = list || []; renderStageOpts(); }).catch(() => { skiesList = []; });
-    }
-    const rows = [make('h3', { textContent: 'Stage rules & background' })];
+  function buildStageRows(project) {
+    const rows = [];
     if (skiesList?.length) {
       const sel = make('select', { className: project.sky ? 'gx-changed' : '' }, new Option('As the stage has it', ''), ...skiesList.map(s => new Option(s.label, s.id)));
       sel.value = project.sky ?? '';
       sel.addEventListener('change', () => editor().change('Stage sky', () => { if (sel.value === '') delete editor().project.sky; else editor().project.sky = sel.value; }));
       rows.push(make('label', { className: 'gx-row', title: 'Swap the stage\'s skybox / background' }, make('span', { textContent: 'Sky / background' }), sel));
+    } else if (window.sms.game === 'sunshine') {
+      rows.push(make('p', { className: 'helper', textContent: 'In Sunshine, stage lighting/sky is changed via Sun (Morning / Noon / Afternoon / Evening) in the Stage panel.' }));
     }
     const livesInput = make('input', { type: 'text', inputMode: 'numeric', value: project.lives ? String(project.lives) : '', placeholder: `${DEFAULT_LIVES} (default)`, className: project.lives ? 'gx-changed' : '' });
     livesInput.addEventListener('keydown', event => event.stopPropagation());
@@ -438,12 +445,97 @@
       if (!Number.isInteger(n) || n < 1 || n > 99) { editor().flash('Lives must be a whole number from 1 to 99.', true); livesInput.value = project.lives ? String(project.lives) : ''; return; }
       editor().change('Starting lives', () => { if (n === DEFAULT_LIVES) delete editor().project.lives; else editor().project.lives = n; });
     });
-    rows.push(make('label', { className: 'gx-row', title: `Starting lives (default for this game: ${DEFAULT_LIVES})` }, make('span', { textContent: 'Starting lives' }), livesInput));
+    rows.push(make('label', { className: 'gx-row', title: `Starting lives for this stage (default: ${DEFAULT_LIVES})` }, make('span', { textContent: 'Starting lives' }), livesInput));
     const retryCheck = make('input', { type: 'checkbox', checked: Boolean(project.retry) });
     retryCheck.addEventListener('change', () => editor().change('Retry on Game Over', () => { if (retryCheck.checked) editor().project.retry = true; else delete editor().project.retry; }));
     rows.push(make('label', { className: 'world-check', title: 'When you run out of lives, return straight to this stage with fresh lives' }, retryCheck, make('span', { textContent: 'Return to stage on Game Over' })));
-    box.replaceChildren(...rows);
+    return rows;
   }
+  function renderStageOpts() {
+    snapshotLevels();
+    const box = $('gx-stage-opts'), project = editor()?.project;
+    if (!box || !project) return;
+    if (!skiesList && !skiesLoading) {
+      skiesLoading = true;
+      window.sms.ask('skies').then(list => { skiesList = list || []; renderStageOpts(); }).catch(() => { skiesList = []; });
+    }
+    box.replaceChildren(make('h3', { textContent: 'Stage rules & background' }), ...buildStageRows(project));
+  }
+
+  $('gx-settings')?.addEventListener('click', async () => {
+    openDialog('Stage & Settings', 'Stage background, lives, FPS, volume…');
+    search.hidden = true;
+    const [skies, prefs] = await Promise.all([
+      skiesList ? Promise.resolve(skiesList) : window.sms.ask('skies').catch(() => []),
+      window.sms.ask('prefs').catch(() => ({ retryDefault: false, lives: { galaxy: 4, sunshine: 4, sm64: 4, sm64ds: 4 }, sunshine: { fps60: true, volume: 100 }, sm64: { volume: 100, resolution: '960x720' }, sm64ds: { volume: 100 } })),
+    ]);
+    skiesList = skies || [];
+    let state = structuredClone(prefs), activeTab = 'stage';
+    const save = async mutate => {
+      mutate(state);
+      try { state = { ...state, ...(await window.sms.ask('savePrefs', state)) }; editor().flash('Settings saved.'); }
+      catch (err) { editor().flash(err.message || String(err), true); }
+      draw();
+    };
+    const numRow = (label, value, min, max, onSet, tip = '') => {
+      const inp = make('input', { type: 'number', min, max, value: String(value) });
+      inp.addEventListener('keydown', e => e.stopPropagation());
+      inp.addEventListener('change', () => { const v = Math.max(min, Math.min(max, Math.round(Number(inp.value) || min))); inp.value = String(v); onSet(v); });
+      return make('label', { className: 'gx-row', title: tip }, make('span', { textContent: label }), inp);
+    };
+    const tabs = [
+      ['stage', 'This stage'],
+      ['global', 'Global defaults'],
+      ['galaxy', 'Super Mario Galaxy'],
+      ['sunshine', 'Super Mario Sunshine'],
+      ['sm64', 'Super Mario 64'],
+      ['sm64ds', 'Super Mario 64 DS'],
+    ];
+    const draw = () => {
+      list.replaceChildren(...tabs.map(([id, label]) => {
+        const b = make('button', { type: 'button', className: `gx-table${activeTab === id ? ' active' : ''}`, textContent: label });
+        b.addEventListener('click', () => { activeTab = id; draw(); });
+        return b;
+      }));
+      if (activeTab === 'stage') {
+        const project = editor()?.project;
+        main.replaceChildren(make('section', {}, make('h3', { textContent: 'This stage: background, lives & Game Over' }),
+          ...(project ? buildStageRows(project) : [make('p', { className: 'helper', textContent: 'Open a stage first.' })])));
+      } else if (activeTab === 'global') {
+        const retry = make('input', { type: 'checkbox', checked: Boolean(state.retryDefault) });
+        retry.addEventListener('change', () => save(s => { s.retryDefault = retry.checked; }));
+        main.replaceChildren(make('section', {}, make('h3', { textContent: 'Global defaults (all games)' }),
+          make('label', { className: 'world-check' }, retry, make('span', { textContent: 'Return to stage on Game Over by default' })),
+          make('p', { className: 'helper', textContent: 'Saved in .local/settings.json. Applies to Play unless overridden in This stage.' })));
+      } else if (activeTab === 'galaxy') {
+        main.replaceChildren(make('section', {}, make('h3', { textContent: 'Super Mario Galaxy 1 & 2 (Nebula)' }),
+          numRow('Default starting lives', state.lives.galaxy, 1, 99, v => save(s => { s.lives.galaxy = v; })),
+          make('p', { className: 'helper', textContent: 'Nebula runs natively at 60 FPS; audio volume and display options are configured in Nebula itself.' })));
+      } else if (activeTab === 'sunshine') {
+        const fps = make('input', { type: 'checkbox', checked: state.sunshine.fps60 !== false });
+        fps.addEventListener('change', () => save(s => { s.sunshine.fps60 = fps.checked; }));
+        main.replaceChildren(make('section', {}, make('h3', { textContent: 'Super Mario Sunshine (Dolphin)' }),
+          make('label', { className: 'world-check' }, fps, make('span', { textContent: '60 FPS patch (Gecko, normal game speed)' })),
+          numRow('Audio volume (%)', state.sunshine.volume, 0, 100, v => save(s => { s.sunshine.volume = v; }), 'Written to Dolphin.ini [DSP] Volume'),
+          numRow('Default starting lives', state.lives.sunshine, 1, 99, v => save(s => { s.lives.sunshine = v; }))));
+      } else if (activeTab === 'sm64') {
+        const res = make('select', {}, ...['640x480', '960x720', '1280x960', '1920x1440'].map(r => new Option(r, r)));
+        res.value = state.sm64.resolution || '960x720';
+        res.addEventListener('change', () => save(s => { s.sm64.resolution = res.value; }));
+        main.replaceChildren(make('section', {}, make('h3', { textContent: 'Super Mario 64 (Mupen64Plus)' }),
+          make('label', { className: 'gx-row' }, make('span', { textContent: 'Window resolution' }), res),
+          numRow('Audio volume (%)', state.sm64.volume, 0, 100, v => save(s => { s.sm64.volume = v; }), 'Passed to Mupen64Plus Audio-SDL'),
+          numRow('Default starting lives', state.lives.sm64, 1, 99, v => save(s => { s.lives.sm64 = v; }))));
+      } else if (activeTab === 'sm64ds') {
+        main.replaceChildren(make('section', {}, make('h3', { textContent: 'Super Mario 64 DS (DeSmuME)' }),
+          numRow('Audio volume (%)', state.sm64ds.volume, 0, 100, v => save(s => { s.sm64ds.volume = v; }), 'Written to desmume.ini Volume'),
+          numRow('Default starting lives', state.lives.sm64ds, 1, 99, v => save(s => { s.lives.sm64ds = v; })),
+          make('p', { className: 'helper', textContent: state.dsFps60 === true ? '60 FPS ROM detected (sm64ds60fps.xdelta active).' : state.dsFps60 === false ? '30 FPS native ROM detected.' : 'ROM framerate is checked when Super Mario 64 DS is open.' })));
+      }
+    };
+    draw();
+    dialog.addEventListener('close', () => { search.hidden = false; }, { once: true });
+  });
 
   // SM64: import a .glb or .obj model and place it as an object with solid ground.
   $('gx-own-model')?.addEventListener('click', async () => {

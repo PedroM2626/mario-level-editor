@@ -49,7 +49,42 @@ function createApp(config) {
   const levelsDir = game => path.join(config.home, 'levels', game);
   const levelFile = (game, file) => { const at = path.resolve(String(file || '')); if (path.dirname(at) !== path.resolve(levelsDir(game)) || !at.endsWith('.json')) throw new Error('That level is not in the editor\'s folder.'); return at; };
   const check = (game, input) => checked(lib(game), game, input);
-  const worked = (game, input) => challenge.apply(check(game, input), lib(game)).project;  // with its modes and randomizer in it
+  const DEFAULT_PREFS = { retryDefault: false, lives: { galaxy: 4, sunshine: 4, sm64: 4, sm64ds: 4 }, sunshine: { fps60: true, volume: 100 }, sm64: { volume: 100, resolution: '960x720' }, sm64ds: { volume: 100 } };
+  const loadPrefs = () => {
+    const p = config.prefs || {};
+    return {
+      retryDefault: Boolean(p.retryDefault),
+      lives: { ...DEFAULT_PREFS.lives, ...p.lives },
+      sunshine: { ...DEFAULT_PREFS.sunshine, ...p.sunshine },
+      sm64: { ...DEFAULT_PREFS.sm64, ...p.sm64 },
+      sm64ds: { ...DEFAULT_PREFS.sm64ds, ...p.sm64ds },
+    };
+  };
+  const savePrefs = next => {
+    const file = path.join(config.home, 'settings.json');
+    let saved = {};
+    try { saved = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) {}
+    const cleanNum = (v, min, max, fallback) => Number.isFinite(Number(v)) ? Math.max(min, Math.min(max, Math.round(Number(v)))) : fallback;
+    const clean = {
+      retryDefault: Boolean(next?.retryDefault),
+      lives: Object.fromEntries(['galaxy', 'sunshine', 'sm64', 'sm64ds'].map(g => [g, cleanNum(next?.lives?.[g], 1, 99, 4)])),
+      sunshine: { fps60: next?.sunshine?.fps60 !== false, volume: cleanNum(next?.sunshine?.volume, 0, 100, 100) },
+      sm64: { volume: cleanNum(next?.sm64?.volume, 0, 100, 100), resolution: /^\d{3,4}x\d{3,4}$/.test(String(next?.sm64?.resolution || '')) ? String(next.sm64.resolution) : '960x720' },
+      sm64ds: { volume: cleanNum(next?.sm64ds?.volume, 0, 100, 100) },
+    };
+    config.prefs = clean;
+    fs.mkdirSync(config.home, { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ ...saved, prefs: clean }, null, 1));
+    return clean;
+  };
+  const withDefaults = (game, project) => {
+    const prefs = loadPrefs();
+    const out = { ...project };
+    if (!out.lives && prefs.lives[game] && prefs.lives[game] !== 4) out.lives = prefs.lives[game];
+    if (out.retry === undefined && prefs.retryDefault) out.retry = true;
+    return out;
+  };
+  const worked = (game, input) => withDefaults(game, challenge.apply(check(game, input), lib(game)).project);  // with its modes and randomizer in it
 
   // What the page may ask for, by game: the launcher's own calls, and Galaxy's tables and physics.
   const calls = {
@@ -65,6 +100,8 @@ function createApp(config) {
     fromCode: (g, text) => challenge.fromCode(text),
     properties: (g, id) => lib(g).properties(id), tableList: (g, scene) => lib(g).tableList(scene), table: (g, at) => lib(g).gameTable(at), physics: (g, project) => g === 'galaxy' ? lib(g).facts.physics : lib(g).physics(project?.base, project),
     skies: g => lib(g).skies?.() || [],
+    prefs: g => ({ ...loadPrefs(), dsFps60: g === 'sm64ds' && config.sm64dsRom ? lib('sm64ds').word(lib('sm64ds').main, 0x2010bc8) !== 0xe590109c : null }),
+    savePrefs: (_g, next) => savePrefs(next),
     ownPictures: (_g, text, name) => own.pictures(text, name),
     ownImport: (_g, text, name, pictures) => { const model = own.read(text, name, pictures), id = own.put(Buffer.from(JSON.stringify(model))); return { id, model }; },
     save(g, input) {
@@ -102,10 +139,12 @@ function createApp(config) {
       return { file: path.join(dir, name), message: `Exported ${path.join(dir, name)}` };
     },
     async play(g, input, scenario, character) {
-      if (g === 'sunshine') return dolphin.play({ dolphin: config.dolphin, owner: config.dolphinFolder, root: path.join(config.home, 'play-sunshine'), ...lib(g).playable(worked(g, input)) });
+      const prefs = loadPrefs();
+      if (g === 'sunshine') return dolphin.play({ dolphin: config.dolphin, owner: config.dolphinFolder, root: path.join(config.home, 'play-sunshine'), fps60: prefs.sunshine.fps60, volume: prefs.sunshine.volume, ...lib(g).playable(worked(g, input)) });
       if (g === 'sm64' || g === 'sm64ds') {
         const program = g === 'sm64' ? config.mupen64plus : config.desmume, rom = lib(g).build(worked(g, input), { play: { star: scenario, character } });
-        return emulator[g === 'sm64' ? 'playN64' : 'playDs']({ program, root: path.join(config.home, `play-${g}`), rom });
+        const opts = g === 'sm64' ? { volume: prefs.sm64.volume, resolution: prefs.sm64.resolution } : { volume: prefs.sm64ds.volume };
+        return emulator[g === 'sm64' ? 'playN64' : 'playDs']({ program, root: path.join(config.home, `play-${g}`), rom, ...opts });
       }
       const project = worked(g, input), galaxy = lib(g);
       if (!galaxy.isGalaxy(project.base)) throw new Error('A zone is part of a galaxy: open the galaxy it is in to play it.');

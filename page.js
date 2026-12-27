@@ -47,7 +47,8 @@ function editorScript(source) {
   return out + EXPORTS;
 }
 
-const GALAXY_TOOLS = `<button id="gx-challenge" class="subtle" title="Modes for the whole stage, and a randomizer with a seed">Modes and randomizer</button>
+const GALAXY_TOOLS = `<button id="gx-settings" class="subtle" title="Stage skybox, starting lives, Game Over retry, FPS and volume settings">Stage &amp; Settings</button>
+<button id="gx-challenge" class="subtle" title="Modes for the whole stage, and a randomizer with a seed">Modes and randomizer</button>
 <button id="gx-own-model" class="subtle gx-sm64" title="Import a .glb or .obj model with solid ground into this course">Add .glb/.obj</button>
 <label class="world-level-picker gx-who"><span>Play as</span><select id="gx-character" aria-label="Who plays"><option>Mario</option><option>Luigi</option><option>Wario</option><option>Yoshi</option></select></label>
 <div class="gx-tools">
@@ -67,7 +68,7 @@ function page(launcher) {
   if (from < 0 || to < 0) throw new Error('The launcher\'s page has no World editor.');
   const put = (text, mark, added) => { if (text.split(mark).length !== 2) throw new Error(`The launcher's World editor page has changed: ${mark}`); return text.replace(mark, () => added); };
   let section = html.slice(from, to + 10);
-  section = put(section, '<select id="world-level"', '<div class="gx-stage-combo"><input id="gx-level-search" class="gx-level-search" type="search" placeholder="Choose or search stage…" autocomplete="off" spellcheck="false" aria-label="Choose or search stage"><div id="gx-level-menu" class="gx-level-menu" hidden></div></div><select id="world-level" hidden');
+  section = put(section, '<select id="world-level"', '<span class="gx-stage-combo"><input id="gx-level-search" class="gx-level-search" type="search" placeholder="Choose or search stage…" autocomplete="off" spellcheck="false" aria-label="Choose or search stage"></span><select id="world-level" hidden');
   section = put(section, '<span class="world-toolbar-spacer"></span>', `${GALAXY_TOOLS}<span class="world-toolbar-spacer"></span>`);
   section = put(section, '<button id="world-revert"', '<div id="gx-stage-opts"></div><button id="world-revert"');
   section = put(section, '<div id="world-piece-fields"', `${PROPERTIES}<div id="world-piece-fields"`);

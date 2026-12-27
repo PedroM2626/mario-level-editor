@@ -16,19 +16,27 @@ async function start(program, args, { name, setting, cwd = path.dirname(program)
 }
 
 // Mupen64Plus, with settings and saves of its own under `root`.
-async function playN64({ program, root, rom }) {
+async function playN64({ program, root, rom, volume = 100, resolution = '960x720' }) {
   const config = path.join(root, 'config'), saves = path.join(root, 'save'), file = path.join(root, 'level.z64');
   for (const dir of [config, saves]) fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(file, rom);
-  const pid = await start(program, ['--windowed', '--resolution', '960x720', '--configdir', config, '--set', `Core[SaveSRAMPath]=${saves}`, file], { name: 'mupen64plus-ui-console.exe', setting: 'mupen64plus' });
+  const res = /^\d{3,4}x\d{3,4}$/.test(String(resolution)) ? String(resolution) : '960x720';
+  const vol = Math.max(0, Math.min(100, Math.round(Number(volume) || 0)));
+  const pid = await start(program, ['--windowed', '--resolution', res, '--configdir', config, '--set', `Core[SaveSRAMPath]=${saves}`, '--set', `Audio-SDL[VOLUME_DEFAULT]=${vol}`, file], { name: 'mupen64plus-ui-console.exe', setting: 'mupen64plus' });
   return { pid, message: 'Mupen64Plus is opening your level. On the keyboard: arrows walk, Shift jumps, Ctrl hits, Z crouches, Enter pauses, I J K L turn the camera.' };
 }
 
 // DeSmuME, which keeps saves next to its program: the level's cartridge has a name of its own, so no game of yours is touched.
-async function playDs({ program, root, rom }) {
+async function playDs({ program, root, rom, volume = 100 }) {
   const file = path.join(root, 'level-editor.nds');
   fs.mkdirSync(root, { recursive: true });
   try { fs.writeFileSync(file, rom); } catch (error) { throw new Error(error.code === 'EBUSY' || error.code === 'EPERM' ? 'Close the DeSmuME that is playing a level first.' : error.message); }
+  const ini = path.join(path.dirname(program), 'desmume.ini');
+  if (fs.existsSync(ini) && Number.isFinite(Number(volume))) {
+    const vol = Math.max(0, Math.min(100, Math.round(Number(volume))));
+    let text = fs.readFileSync(ini, 'utf8');
+    if (/^Volume\s*=/m.test(text)) { text = text.replace(/^Volume\s*=\s*\d+/m, `Volume=${vol}`); fs.writeFileSync(ini, text); }
+  }
   const pid = await start(program, [file], { name: 'DeSmuME.exe', setting: 'desmume' });
   return { pid, message: 'DeSmuME is opening your level. It uses your own keys: Config, Control Config shows them.' };
 }
