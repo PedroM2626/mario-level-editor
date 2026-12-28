@@ -4,9 +4,23 @@
   const $ = id => document.getElementById(id), galaxy = window.sms.game === 'galaxy', plain = window.sms.game !== 'sunshine';  // plain: a game whose levels are places and values of its own objects
   const make = (tag, props = {}, ...children) => { const node = Object.assign(document.createElement(tag), props); node.append(...children); return node; };
   const editor = () => window.smsEditor;
-  let star = 0, shownFor = null, starsOf = null;
-  const show = { rails: false, areas: false, sounds: false, sky: true };
-  const SHOW = [['rails', 'Rail points'], ['areas', 'Areas, cameras and gravity'], ['sounds', 'Sounds and events'], ['sky', 'Sky and background']];
+  let star = 0, shownFor = null, starsOf = null, linesToken = 0, cachedNextFree = null;
+  const show = { rails: false, areas: false, sounds: false, sky: true, links: false };
+  const SHOW = [['rails', 'Rail points'], ['links', 'Switch & rail lines'], ['areas', 'Areas, cameras and gravity'], ['sounds', 'Sounds and events'], ['sky', 'Sky and background']];
+
+  async function refreshLines() {
+    const ed = editor();
+    if (!ed?.project?.base) return;
+    if (galaxy && !show.links && !show.rails) { ed.setLines?.([]); return; }
+    if (!galaxy && !show.links && window.sms.game !== 'sm64' && window.sms.game !== 'sm64ds') { ed.setLines?.([]); return; }
+    const my = ++linesToken;
+    try {
+      const res = await window.sms.ask('links', ed.project);
+      if (my !== linesToken) return;
+      cachedNextFree = res?.nextFreeSwitch || null;
+      ed.setLines?.(res?.lines || []);
+    } catch (_) {}
+  }
 
   const kindOf = o => o.table === 'rail' ? 'rails' : /^(areaobjinfo|cameracubeinfo)$/.test(o.table) || o.table === 'planetobjinfo' && (!o.model || o.model.startsWith('vol|')) || o.category === 'nature' ? 'areas' : /^(soundinfo|demoobjinfo|debugmoveinfo)$/.test(o.table) ? 'sounds' : o.category === 'decorations' && o.fixed ? 'sky' : null;
   function hides(object) {
@@ -192,6 +206,22 @@
       const field = input(now, column, now !== column.value, next => setProperty(object, column.name, next, column.value));
       field.disabled = column.fixed;
       label.append(field);
+      if (galaxy && !column.fixed && /^SW_(APPEAR|DEAD|A|B|AWAKE|PARAM)$/i.test(column.name)) {
+        const freeBtn = make('button', { type: 'button', className: 'gx-dice', textContent: '+Free', title: 'Assign the next unused switch ID in this zone' });
+        freeBtn.addEventListener('click', async ev => {
+          ev.preventDefault();
+          try {
+            const res = await window.sms.ask('links', editor().project);
+            cachedNextFree = res?.nextFreeSwitch || {};
+            const zName = object.zoneName || editor().project.base;
+            const nextId = cachedNextFree[zName] ?? 0;
+            setProperty(object, column.name, nextId, column.value);
+            editor().flash(`Assigned free switch ID ${nextId} in ${zName}.`);
+            refreshLines();
+          } catch (err) { editor().flash(err.message || String(err), true); }
+        });
+        label.append(freeBtn);
+      }
       if (!column.fixed && column.type !== 'text') label.append(dice(object.id, column, now));
       return label;
     };
@@ -204,7 +234,44 @@
     all.addEventListener('click', () => editor().choose([object.id, ...editor().objects().filter(o => o.id !== object.id && o.key === object.key).map(o => o.id)]));
     const zones = galaxy && object.added ? [...new Set(editor().level.zones.map(z => z.name))] : [], into = zones.length > 1 ? make('select', {}, ...zones.map(name => new Option(name, name))) : null;
     if (into) { into.value = object.zone || editor().project.base; into.addEventListener('change', () => editor().change('Zone', () => { const own = editor().project.added.find(a => a.uid === object.id); if (into.value === editor().project.base) delete own.zone; else own.zone = into.value; })); }
-    box.replaceChildren(...moving.fields.length ? [make('h3', { textContent: 'Movement' }), ...moving.fields.map(f => movementRow(f, object)), ...moving.notes.map(text => make('p', { className: 'helper', textContent: text }))] : [],
+    const railActions = [];
+    if (galaxy && object.table === 'rail') {
+      const insBtn = make('button', { type: 'button', className: 'subtle', textContent: 'Insert point after' });
+      insBtn.addEventListener('click', () => {
+        const parts = String(object.id).split('|'), zName = parts[0], rFile = parts[1], idx = Number(parts[2]);
+        const p = object.transform?.position || [0, 0, 0];
+        editor().change('Insert rail point', () => {
+          const list = [...(editor().project.railInsertions || [])];
+          list.push({ zone: zName, railFile: rFile, afterIndex: Number.isInteger(idx) ? idx : 0, position: [Math.round(p[0] + 200), Math.round(p[1]), Math.round(p[2])], speed: 10, wait: 0 });
+          editor().project.railInsertions = list;
+        });
+        show.links = true;
+        refreshLines();
+        editor().flash('Inserted rail point (+200 X). Save/Play writes the updated rail BCSV.');
+      });
+      railActions.push(insBtn);
+    }
+    const pathCol = info.columns.find(c => c.name === 'CommonPath_ID');
+    if (galaxy && pathCol && !pathCol.fixed && object.table !== 'rail') {
+      const mkRail = make('button', { type: 'button', className: 'subtle', textContent: 'Create new rail here' });
+      mkRail.addEventListener('click', () => {
+        const p = object.transform?.position || [0, 0, 0], zName = object.zoneName || editor().project.base;
+        const existingIds = (editor().project.newRails || []).map(r => r.l_id).filter(Number.isInteger);
+        const nextId = Math.max(90, ...existingIds) + 1;
+        editor().change('Create rail', () => {
+          const list = [...(editor().project.newRails || [])];
+          list.push({ uid: `rail-${Date.now().toString(36)}`, zone: zName, l_id: nextId, name: `EditorRail${nextId}`, closed: false, speed: 10, wait: 0, points: [[Math.round(p[0]), Math.round(p[1]), Math.round(p[2])], [Math.round(p[0] + 500), Math.round(p[1]), Math.round(p[2])]] });
+          editor().project.newRails = list;
+          const own = object.added ? editor().project.added.find(a => a.uid === object.id) : (editor().project.edits[object.id] ||= {});
+          own.values = { ...own.values, CommonPath_ID: nextId };
+        });
+        show.links = true;
+        refreshLines();
+        editor().flash(`Created rail ${nextId} and linked CommonPath_ID=${nextId}.`);
+      });
+      railActions.push(mkRail);
+    }
+    box.replaceChildren(...moving.fields.length || railActions.length ? [make('h3', { textContent: 'Movement' }), ...moving.fields.map(f => movementRow(f, object)), ...railActions, ...moving.notes.map(text => make('p', { className: 'helper', textContent: text }))] : [],
       make('h3', { textContent: 'Properties' }), ...alike > 1 ? [all] : [], lockRow([object.id]), ...into ? [make('label', { className: 'gx-row' }, make('span', { textContent: 'Part of the zone' }), into)] : [], ...named.map(row), ...galaxy && object.model && !object.model.startsWith('vol|') && !object.fixed ? [make('details', { open: Boolean(editor().project.ownModels?.[object.name || object.type]) }, make('summary', { textContent: 'A model of your own' }), ...modelRows(object))] : [], ...more('Switches, links and the rest', others), ...more('Unused arguments', spare));
     if (same) box.querySelectorAll('details').forEach((d, i) => { d.open ||= wasOpen[i]; });
   }
@@ -221,10 +288,10 @@
   $('gx-star').addEventListener('change', event => { star = Number(event.target.value); editor().refresh(); });
   $('gx-show-menu').append(...SHOW.map(([key, label]) => {
     const check = make('input', { type: 'checkbox', checked: show[key] });
-    check.addEventListener('change', () => { show[key] = check.checked; editor().refresh(); });
+    check.addEventListener('change', () => { show[key] = check.checked; editor().refresh(); refreshLines(); });
     return make('label', { className: 'world-check' }, check, make('span', { textContent: label }));
   }));
-  function inspect() { queueMicrotask(() => { renderStageOpts(); if (plain) { renderStars(); renderProperties(); } else renderSunshineMovement(); }); }
+  function inspect() { queueMicrotask(() => { renderStageOpts(); refreshLines(); if (plain) { renderStars(); renderProperties(); } else renderSunshineMovement(); }); }
 
   async function renderSunshineMovement() {
     const box = $('gx-properties'), object = editor()?.selected;
@@ -686,6 +753,143 @@
     }, 35);
   }
 
+  // Live SM64 object dragging: tracks last synced position per object ID so continuous drags stay locked onto it.
+  const lastLiveObjPos = new Map();
+  let liveObjTimer = null, pendingObjMove = null;
+  function liveMoveObject(object, transform) {
+    if (!liveOn || window.sms.game !== 'sm64' || !object || object.id === '__live_mario__' || !transform?.position) return;
+    const orig = lastLiveObjPos.get(object.id) || object.transform?.position;
+    if (!orig) return;
+    pendingObjMove = { id: object.id, orig: [...orig], next: [...transform.position] };
+    if (liveObjTimer) return;
+    liveObjTimer = setTimeout(async () => {
+      liveObjTimer = null;
+      const mv = pendingObjMove; pendingObjMove = null;
+      if (!mv) return;
+      const res = await sendLiveCmd(`moveobj ${mv.orig.map(v => v.toFixed(1)).join(' ')} ${mv.next.map(v => v.toFixed(1)).join(' ')}`);
+      if (res?.ok) lastLiveObjPos.set(mv.id, mv.next);
+    }, 40);
+  }
+
+  // --- Prefabs / Obstacle Templates dialog ---
+  $('gx-prefabs')?.addEventListener('click', async () => {
+    openDialog('Prefabs', 'Saved obstacle groups…');
+    search.hidden = true;
+    const draw = async () => {
+      let items = [];
+      try { items = await window.sms.ask('prefabs'); } catch (err) { main.replaceChildren(make('p', { className: 'gx-error', textContent: err.message })); return; }
+      const selIds = editor()?.selection || [];
+      const saveBtn = make('button', { type: 'button', className: 'gx-table', textContent: `Save selection (${selIds.length}) as prefab…`, disabled: !selIds.length });
+      saveBtn.addEventListener('click', async () => {
+        const name = window.prompt('Prefab name:');
+        if (!name?.trim()) return;
+        const all = new Map(editor().objects().map(o => [o.id, o]));
+        const selectedItems = selIds.map(id => all.get(id)).filter(o => o && !o.flyIn && !o.piece && o.id !== '__live_mario__').map(o => ({
+          id: o.added ? o.source?.id : o.id,
+          source: o.added ? o.source : { id: o.id, fresh: true },
+          type: o.type, label: o.label, category: o.category, key: o.key, model: o.model, note: o.note,
+          layer: o.layer, table: o.table, values: o.added ? o.values : editor().project.edits?.[o.id]?.values,
+          transform: o.transform,
+        }));
+        try {
+          await window.sms.ask('savePrefab', name.trim(), selectedItems);
+          editor().flash(`Saved prefab "${name.trim()}" (${selectedItems.length} objects).`);
+          draw();
+        } catch (err) { editor().flash(err.message || String(err), true); }
+      });
+      list.replaceChildren(saveBtn, make('p', { className: 'helper', textContent: 'Select objects in 3D, save them as a prefab, and place them in any stage of this game.' }));
+      if (!items.length) {
+        main.replaceChildren(make('p', { className: 'helper', textContent: 'No saved prefabs yet for this game.' }));
+        return;
+      }
+      main.replaceChildren(...items.map(pf => {
+        const placeBtn = make('button', { type: 'button', className: 'subtle', textContent: 'Place here' });
+        placeBtn.addEventListener('click', () => {
+          const anchor = editor().selected?.transform?.position || editor().level?.start?.position || [0, 0, 0];
+          const stamp = Date.now().toString(36);
+          const newObjs = (pf.items || []).map((it, i) => ({
+            uid: `prefab-${stamp}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+            key: it.key || it.type, source: { ...it.source, fresh: true },
+            type: it.type, variant: `Prefab: ${pf.name}`, label: it.label || it.type, category: it.category || 'interactive',
+            model: it.model || null, note: it.note || '',
+            ...(it.values && { values: { ...it.values } }), ...(it.layer && { layer: it.layer }), ...(it.table && { table: it.table }),
+            transform: { position: [0, 1, 2].map(k => Math.round((anchor[k] + (it.offset?.[k] || 0)) * 100) / 100), rotation: [...(it.rotation || [0, 0, 0])], scale: [...(it.scale || [1, 1, 1])] },
+          }));
+          editor().change('Place prefab', () => { editor().project.added.push(...newObjs); });
+          editor().choose(newObjs.map(o => o.uid));
+          editor().flash(`Placed prefab "${pf.name}" (${newObjs.length} objects).`);
+          dialog.close();
+        });
+        const delBtn = make('button', { type: 'button', className: 'subtle', textContent: 'Delete' });
+        delBtn.addEventListener('click', async () => {
+          if (!window.confirm(`Delete prefab "${pf.name}"?`)) return;
+          await window.sms.ask('deletePrefab', pf.file);
+          draw();
+        });
+        return make('div', { className: 'gx-row' }, make('span', {}, make('strong', { textContent: pf.name }), make('small', { textContent: ` · ${pf.count} object${pf.count === 1 ? '' : 's'}` })), make('div', { className: 'gx-values' }, placeBtn, delBtn));
+      }));
+    };
+    await draw();
+    dialog.addEventListener('close', () => { search.hidden = false; }, { once: true });
+  });
+
+  // --- Pre-Play Validator dialog ---
+  $('gx-validate')?.addEventListener('click', async () => {
+    openDialog('Stage validator', 'Checking stage…');
+    search.hidden = true;
+    list.replaceChildren(make('p', { className: 'helper', textContent: 'Checks orphan switches, missing rail references, gravity volume coverage, coordinate limits, and model/overlay banks.' }));
+    try {
+      const report = await window.sms.ask('validate', editor().project);
+      const all = [...report.errors, ...report.warnings, ...report.info];
+      const badge = make('h3', { textContent: report.ok ? `OK — 0 errors, ${report.warnings.length} warning(s), ${report.info.length} info` : `${report.errors.length} error(s), ${report.warnings.length} warning(s), ${report.info.length} info` });
+      if (!all.length) main.replaceChildren(badge, make('p', { className: 'helper', textContent: 'No issues detected.' }));
+      else main.replaceChildren(badge, ...all.map(item => {
+        const row = make('div', { className: `gx-change${item.severity === 'error' ? ' gx-error' : ''}` }, make('strong', { textContent: item.severity.toUpperCase() }), make('span', { textContent: ` ${item.message}` }));
+        if (item.objectId) {
+          row.style.cursor = 'pointer';
+          row.title = 'Click to select this object';
+          row.addEventListener('click', () => { editor().choose([item.objectId]); dialog.close(); });
+        }
+        return row;
+      }));
+    } catch (err) { main.replaceChildren(make('p', { className: 'gx-error', textContent: err.message || String(err) })); }
+    dialog.addEventListener('close', () => { search.hidden = false; }, { once: true });
+  });
+
+  // --- Multi-stage Pack Export dialog ---
+  $('gx-export-pack')?.addEventListener('click', async () => {
+    openDialog('Export pack (multi-stage)', 'Select saved stages…');
+    search.hidden = true;
+    let saved = [];
+    try { saved = await window.sms.ask('projects'); } catch (err) { main.replaceChildren(make('p', { className: 'gx-error', textContent: err.message })); return; }
+    if (!saved.length) {
+      list.replaceChildren();
+      main.replaceChildren(make('p', { className: 'helper', textContent: 'Save at least one stage first (Ctrl+S), then export multiple saved stages as one pack.' }));
+      dialog.addEventListener('close', () => { search.hidden = false; }, { once: true });
+      return;
+    }
+    const chosen = new Set(saved.map(s => s.file));
+    const nameInp = make('input', { value: `${window.sms.game}-pack`, placeholder: 'Pack name' });
+    nameInp.addEventListener('keydown', e => e.stopPropagation());
+    const expBtn = make('button', { type: 'button', className: 'gx-table', textContent: 'Export pack' });
+    expBtn.addEventListener('click', async () => {
+      if (!chosen.size) { editor().flash('Check at least one stage.', true); return; }
+      expBtn.disabled = true;
+      try {
+        const res = await window.sms.ask('exportPack', [...chosen], nameInp.value.trim() || `${window.sms.game}-pack`, 'default');
+        editor().flash(res.message || `Exported pack to ${res.folder}`);
+        dialog.close();
+      } catch (err) { editor().flash(err.message || String(err), true); expBtn.disabled = false; }
+    });
+    list.replaceChildren(make('label', { className: 'gx-row' }, make('span', { textContent: 'Pack name' }), nameInp), expBtn);
+    main.replaceChildren(make('h3', { textContent: `Saved ${window.sms.game} stages (${saved.length})` }), ...saved.map(s => {
+      const cb = make('input', { type: 'checkbox', checked: true });
+      cb.addEventListener('change', () => { if (cb.checked) chosen.add(s.file); else chosen.delete(s.file); });
+      return make('label', { className: 'world-check' }, cb, make('span', { textContent: `${s.name} (${s.base})` }));
+    }));
+    dialog.addEventListener('close', () => { search.hidden = false; }, { once: true });
+  });
+
   function syncLiveMode(modes) {
     if (!liveOn) return;
     const plat = Number(modes?.platform ?? 1), enemy = Number(modes?.enemy ?? 1), grav = Number(modes?.gravity ?? 1), jump = Number(modes?.jump ?? 1), run = Number(modes?.run ?? 1);
@@ -705,5 +909,5 @@
     }
   }
 
-  window.smsGalaxy = { plain, hides, standing, carried, inspect, liveDrag, syncLiveMode, star: () => star };
+  window.smsGalaxy = { plain, hides, standing, carried, inspect, liveDrag, liveMoveObject, syncLiveMode, refreshLines, star: () => star };
 })();

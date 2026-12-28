@@ -8,6 +8,7 @@ const { Galaxy, modId } = require('./galaxy');
 const { play } = require('./play');
 const challenge = require('./challenge'), { Own } = require('./own');
 const dolphin = require('./dolphin'), emulator = require('./emulator');
+const prefabsMod = require('./prefabs'), { validateStage } = require('./validator'), { exportPack } = require('./pack'), { generateBatch } = require('./batch');
 
 const LOCAL = path.join(__dirname, '.local');
 function settings() {
@@ -109,6 +110,24 @@ function createApp(config) {
     fromCode: (g, text) => challenge.fromCode(text),
     properties: (g, id) => lib(g).properties(id), tableList: (g, scene) => lib(g).tableList(scene), table: (g, at) => lib(g).gameTable(at), physics: (g, project) => g === 'galaxy' ? lib(g).facts.physics : lib(g).physics(project?.base, project),
     skies: g => lib(g).skies?.() || [],
+    links: (g, input) => (input?.base && lib(g).links) ? lib(g).links(input.base, input) : { lines: [], nextFreeSwitch: {}, stats: {} },
+    validate: (g, input) => validateStage(g, lib(g), check(g, input)),
+    prefabs: g => prefabsMod.listPrefabs(path.join(config.home, 'prefabs'), g),
+    savePrefab: (g, name, items) => prefabsMod.savePrefab(path.join(config.home, 'prefabs'), g, name, items),
+    deletePrefab: (g, file) => prefabsMod.deletePrefab(path.join(config.home, 'prefabs'), g, file),
+    exportPack(g, files, name, kind = 'default') {
+      const projects = (Array.isArray(files) ? files : []).map(f => worked(g, own.unpack(JSON.parse(fs.readFileSync(levelFile(g, f), 'utf8')))));
+      fs.mkdirSync(exports, { recursive: true });
+      const outDir = free(n => path.join(exports, `${slug(name || `${g}-pack`)}${n}`));
+      return exportPack({ game: g, projects, lib: lib(g), outDir, code, name: name || `${g}-pack`, kind });
+    },
+    batchExport(g, input, opts = {}) {
+      const project = check(g, input);
+      fs.mkdirSync(exports, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const outDir = free(n => path.join(exports, `batch-${slug(project.name)}-${stamp}${n}`));
+      return generateBatch({ input: project, outDir, ...opts, lib: lib(g), config, exportStageFiles: Boolean(opts.exportStageFiles) });
+    },
     prefs: g => ({ ...loadPrefs(), dsFps60: g === 'sm64ds' && config.sm64dsRom ? lib('sm64ds').word(lib('sm64ds').main, 0x2010bc8) !== 0xe590109c : null }),
     savePrefs: (_g, next) => savePrefs(next),
     ownPictures: (_g, text, name) => own.pictures(text, name),

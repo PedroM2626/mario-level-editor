@@ -21,13 +21,28 @@ Open it with `level-editor.bat`, or `node server.js` and http://127.0.0.1:8765.
 | Movement properties: rail speed, wait times, acceleration, rotation speed/axis/angle/stop time, and platform/spin direction reversal | Inspector > Movement & Properties |
 | Stage-wide challenge modes and reproducible seeded randomizer (with shareable `MLC1-…` codes, per-object locks, and per-property bounds) | Modes and randomizer |
 | Stars and their layers, cameras, lights, rails, object settings, collision attributes, cutscene steps, **game texts** and **stage music** | Tables |
+| Visual 3D **Switch & Rail lines** (`SW_APPEAR`/`SW_DEAD`/`SW_A`/`SW_B`/`CommonPath_ID`), `+Free` switch ID allocator, **new rail creation** and **rail point insertion** | Show > Switch & rail lines, Inspector > Movement / Properties |
+| Translucent 3D volumes for **gravity** (green), **areas** (blue), and **cameras** (red) | Show > Areas, cameras and gravity |
 | Mario's and Luigi's 495 physics fields (jumps, gravity, speeds) | Physics and speeds |
 | Custom `.glb` replacement models (visual and solid collision) via Nebula | Inspector > A model of your own |
+| **Live Sync** (real-time Mario tracking, draggable Mario, follow camera, teleport, live physics/modes/lives) | Toolbar > Live |
+| **Prefabs** (save groups of objects relative to their centroid and reuse across stages), **Pre-Play Validator**, **Multi-Stage Pack Export**, and **RL Batch / Curriculum Generator** (`batch.js`) | Toolbar > Prefabs / Validate, Export > Export pack, Modes > Batch / RL Curriculum |
 
 Star shows the layers of one star. Play as chooses Mario or Luigi, in stages of both Galaxy games; Luigi has his own
 editable physics table (`physics2`) alongside Mario's (`physics`). Changes can be undone, saved, exported, and played with Play in game, which
 starts Nebula in the stage with only this mod on, on a save of its own. When the game's own validator refuses a
 level, the editor shows its reason.
+
+## Live Sync & RL Batch Generation
+
+- **Live Sync (`live.js`, `native/live_mem.c`, `native/editor_mod.c`)**:
+  - **Galaxy 1 & 2 (Nebula)**: permission-free Luma `fs` service (`live_pose.txt` / `live_cmd.txt`) + optional localhost UDP for live Mario position, teleport, physics, platform pace, and lives.
+  - **Sunshine (`sms.exe`)**: persistent `.local/live_mem.exe` daemon reading/writing `gpMarioOriginal` via COFF RVA.
+  - **SM64 (`sm64coopdx`)**: RAM mailbox `struct Object` for live Mario tracking/teleport, live physics/pace/lives, and **live object dragging** (`moveobj`).
+  - **SM64 DS (`melonDS-mp`)**: persistent TCP connection to the ARM9 GDB stub (`127.0.0.1:3333`) for live Mario tracking/teleport and live physics words/halfwords.
+- **RL Batch & Curriculum Generator (`batch.js`)**:
+  - Generates deterministic seeded variants (`--kind=random`) or progressive difficulty curricula (`--kind=curriculum`) with `manifest.json` metadata via UI (**Modes and randomizer > Batch / RL Curriculum…**) or CLI:
+    `node batch.js LEVEL.json OUT_DIR --kind=curriculum --count=10 --mode=platforms,spins --from=1.0 --to=2.5`
 
 ## Challenge modes and reproducible randomizer
 
@@ -63,7 +78,7 @@ catalog. They are played by Galaxy 1's engine: on Export and Play the stage is w
 
 ## Super Mario Sunshine
 
-Play opens the stage in Dolphin at **60 FPS** (via verified Gecko 60 FPS codes for both `GMSE01` and `GMSP01` with `PAL60 = True`, keeping normal game speed): your disc, with the edited stage in place of its own and a start that goes straight to
+Play opens the stage in the native PC port (`sms.exe` at 60/120 FPS HD, when `sunshinePort` is set) or in Dolphin at **60 FPS** (via verified Gecko 60 FPS codes for both `GMSE01` and `GMSP01` with `PAL60 = True`, keeping normal game speed): your disc, with the edited stage in place of its own and a start that goes straight to
 it, after the logos. The disc is not changed, and Dolphin runs with a folder of its own (your buttons and picture settings
 are copied to it once), so your saves and settings are not touched.
 
@@ -75,8 +90,10 @@ are copied to it once), so your saves and settings are not touched.
 ## Super Mario 64
 
 The American cartridge, in `.z64` order. Its 45 areas, with their objects, coins, trees and signs, can be changed: place,
-direction, the four parameters, and the stars an object is there for. Play starts Mario in the area, on the star chosen
-under Star, in Mupen64Plus with a folder and saves of its own. Export > Whole ROM writes a cartridge that starts as usual.
+direction, the four parameters, and the stars an object is there for. Play defaults to **sm64coopdx** (native 60+ FPS PC
+port via dynamic Lua mod with live Mario/object sync, physics, cap switches, and multi-stage pack export) or
+**Mupen64Plus** (full ROM edits, custom `.glb`/`.obj` models, skybox/music/text patches). Export > Whole ROM writes a
+cartridge that starts as usual.
 
 - **Physics and speeds**: patches Mario's jump, gravity, and running speed, plus a MIPS pace routine for moving ground
   (`groundPace`, including platform carry and slow-motion collision) and enemies (`enemyPace`).
@@ -93,8 +110,10 @@ under Star, in Mupen64Plus with a folder and saves of its own. Export > Whole RO
 ## Super Mario 64 DS
 
 The American cartridge, revision 1. All its 52 stages, test maps and versus maps included: place, direction, parameters,
-and the star an object is there for. Models are found by following the game's own code. Play opens the stage in DeSmuME
-with Mario, Luigi, Wario or Yoshi, as chosen under Play as.
+and the star an object is there for. Models are found by following the game's own code. Play defaults to **melonDS-mp**
+(60 FPS with `sm64ds60fps.xdelta`, Software Threaded renderer, 300% overclock, and live ARM9 GDB sync) or DeSmuME, with
+Mario, Luigi, Wario or Yoshi. An optional experimental Tango PC port engine (`sm64dsPort`) is also selectable in
+Settings, though it remains at 30 Hz logic upstream.
 
 - **Physics and speeds**: patches player jump, gravity, and run speed, plus an ARM pace routine for moving ground
   (`groundPace`) and enemies (`enemyPace`).
@@ -210,6 +229,9 @@ folder of links to the install, which is not changed. Checked against sms-launch
 
 `n64.js`, `nds.js` and `bmd.js` read those cartridges' files, and `mesh.js` puts their models in the page's form.
 `dolphin.js` and `emulator.js` start the emulators. `stage-data.js` writes a saved stage for other programs.
+`live.js` and `native/live_mem.c` power Live Sync across all four games. `sm64-coop.js` generates `sm64coopdx` single-stage
+and multi-stage Lua mods. `prefabs.js` saves/instantiates reusable object groups, `validator.js` runs pre-Play
+diagnostics, `pack.js` merges multi-stage packs, and `batch.js` generates deterministic RL batches and curricula.
 
 Tests: `node --test test/editor.test.js test/cartridges.test.js test/features.test.js` (made-up stages and
 cartridges, no game files).

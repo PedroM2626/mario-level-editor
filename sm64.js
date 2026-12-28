@@ -692,6 +692,14 @@ class Sm64 {
     checksum(rom).forEach((v, i) => rom.writeUInt32BE(v, 0x10 + i * 4));
     return rom;
   }
+  links(scene, project = {}) {
+    const lines = [], edits = project.edits || {};
+    for (const t of this.tracks().filter(x => x.scene === scene)) {
+      const pts = t.points.map((p, i) => edits[`${scene}|trkpt|${t.number}|${i}`]?.transform?.position || [...p]);
+      if (pts.length >= 2) lines.push({ color: 0x38bdf8, mode: 'strip', opacity: 0.9, points: pts });
+    }
+    return { lines, nextFreeSwitch: {}, stats: { switchGroups: 0, railCount: lines.length } };
+  }
   file(project) { return { name: `${String(project.name).replace(/[^\w -]+/g, '').trim() || 'level'}.z64`, data: this.build(project) }; }
 }
 

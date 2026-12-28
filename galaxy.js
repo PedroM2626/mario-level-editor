@@ -583,9 +583,205 @@ class Galaxy {
     return out;
   }
 
+  // Visual 3D lines for switch links (SW_APPEAR/SW_DEAD/SW_A/SW_B/SW_AWAKE/SW_PARAM) and rails, plus next free switch ID per zone.
+  links(scene, project = {}) {
+    const base = this.known(scene), zones = this.zones(base), edits = project.edits || {}, added = project.added || [];
+    const lines = [], nextFreeSwitch = {};
+    const SW_COLS = ['SW_APPEAR', 'SW_DEAD', 'SW_A', 'SW_B', 'SW_AWAKE', 'SW_PARAM'];
+    const SW_WRITERS = new Set(['SW_DEAD', 'SW_A', 'SW_B']);
+    const SW_COLORS = { SW_APPEAR: 0x4ade80, SW_DEAD: 0xf87171, SW_A: 0xfacc15, SW_B: 0xf59e0b, SW_AWAKE: 0x60a5fa, SW_PARAM: 0xc084fc };
+    const byZone = new Map();
+    const register = (zName, id, pos, vals) => {
+      if (!byZone.has(zName)) byZone.set(zName, { maxSw: -1, groups: new Map(), railRefs: [] });
+      const zd = byZone.get(zName);
+      for (const col of SW_COLS) {
+        const v = vals[col];
+        if (typeof v !== 'number' || v < 0) continue;
+        if (v > zd.maxSw) zd.maxSw = v;
+        if (!zd.groups.has(v)) zd.groups.set(v, { writers: [], readers: [] });
+        const g = zd.groups.get(v);
+        (SW_WRITERS.has(col) ? g.writers : g.readers).push({ id, pos, col });
+      }
+      if (typeof vals.CommonPath_ID === 'number' && vals.CommonPath_ID >= 0) zd.railRefs.push({ pos, railId: vals.CommonPath_ID });
+    };
+    const railPointsWorld = new Map();
+    for (let z = 0; z < zones.length; z++) {
+      const zone = zones[z], again = zones.slice(0, z).filter(o => o.name === zone.name).length;
+      if (!byZone.has(zone.name)) byZone.set(zone.name, { maxSw: -1, groups: new Map(), railRefs: [] });
+      const railMap = new Map();
+      for (const item of this.placed(zone.name)) {
+        const fullId = again ? `${item.id}|${again}` : item.id;
+        if (edits[fullId]?.removed) continue;
+        const transform = edits[fullId]?.transform || toWorld(zone.place, item.local);
+        if (item.table === 'rail') {
+          if (!railMap.has(item.file)) railMap.set(item.file, []);
+          railMap.get(item.file).push({ index: item.index, pos: transform.position });
+          continue;
+        }
+        register(zone.name, fullId, transform.position, { ...item.row, ...(edits[fullId]?.values || {}) });
+      }
+      for (const [rFile, pts] of railMap) {
+        pts.sort((a, b) => a.index - b.index);
+        const ins = (project.railInsertions || []).filter(x => (x.zone || base) === zone.name && x.railFile === rFile);
+        let finalPts = pts.map(p => p.pos);
+        for (const x of [...ins].sort((a, b) => (b.afterIndex ?? 0) - (a.afterIndex ?? 0))) {
+          const at = Math.max(0, Math.min(finalPts.length, (x.afterIndex ?? finalPts.length - 1) + 1));
+          finalPts.splice(at, 0, x.position);
+        }
+        if (finalPts.length >= 2) lines.push({ color: 0x38bdf8, mode: 'strip', opacity: 0.9, points: finalPts });
+        railPointsWorld.set(`${zone.name}|${rFile}`, finalPts);
+      }
+      // Map CommonPath_ID -> first point of that rail for connector lines
+      try {
+        for (const [lid, r] of this.rails(zone.name)) {
+          const pts = railPointsWorld.get(`${zone.name}|${r.file}`);
+          if (pts?.length) railPointsWorld.set(`${zone.name}#${lid}`, pts[0]);
+        }
+      } catch (_) {}
+    }
+    for (const add of added) {
+      const zName = add.zone || base;
+      let srcRow = {};
+      try { srcRow = this.row(add.source.id)?.row || {}; } catch (_) {}
+      register(zName, add.uid, add.transform.position, { ...srcRow, ...(add.values || {}) });
+    }
+    for (const nr of project.newRails || []) {
+      const zName = nr.zone || base;
+      if (Array.isArray(nr.points) && nr.points.length >= 2) {
+        lines.push({ color: 0x22d3ee, mode: 'strip', opacity: 1.0, points: nr.points });
+        if (Number.isInteger(nr.l_id)) railPointsWorld.set(`${zName}#${nr.l_id}`, nr.points[0]);
+      }
+    }
+    let switchGroups = 0;
+    const segByColor = new Map();
+    const pushSeg = (color, a, b) => {
+      if (!segByColor.has(color)) segByColor.set(color, []);
+      segByColor.get(color).push(a, b);
+    };
+    for (const [zName, zd] of byZone) {
+      nextFreeSwitch[zName] = zd.maxSw + 1;
+      for (const [, g] of zd.groups) {
+        if (g.writers.length + g.readers.length < 2) continue;
+        switchGroups++;
+        if (g.writers.length && g.readers.length) {
+          for (const w of g.writers) for (const r of g.readers) pushSeg(SW_COLORS[r.col] || 0xfacc15, w.pos, r.pos);
+        } else {
+          const all = [...g.writers, ...g.readers];
+          for (let i = 1; i < all.length; i++) pushSeg(SW_COLORS[all[i].col] || 0xfacc15, all[0].pos, all[i].pos);
+        }
+      }
+      for (const ref of zd.railRefs) {
+        const target = railPointsWorld.get(`${zName}#${ref.railId}`);
+        if (target) pushSeg(0x38bdf8, ref.pos, target);
+      }
+    }
+    for (const [color, points] of segByColor) lines.push({ color, mode: 'segments', opacity: 0.85, points });
+    return { lines, nextFreeSwitch, stats: { switchGroups, railCount: railPointsWorld.size } };
+  }
+
+  // Standard fallback column schema for newly created commonpathpointinfo.* BCSVs when a stage has no template.
+  railPointSchema(zone) {
+    const st = this.stage(zone);
+    for (const [file, data] of st) if (file.startsWith('jmp/path/commonpathpointinfo')) return this.table(data).columns;
+    const intCol = (name, off) => ({ name, hash: '00000000', type: 'int', min: -2147483648, max: 2147483647, raw: { kind: 0, mask: 0xffffffff, offset: off, shift: 0 } });
+    const fltCol = (name, off) => ({ name, hash: '00000000', type: 'float', raw: { kind: 2, mask: 0xffffffff, offset: off, shift: 0 } });
+    const hash = name => { let h = 0; for (const c of Buffer.from(name)) h = (Math.imul(h, 31) + c) | 0; return (h >>> 0).toString(16).padStart(8, '0'); };
+    const cols = [];
+    let off = 0;
+    for (let i = 0; i < 8; i++) { const c = intCol(`point_arg${i}`, off); c.hash = hash(c.name); cols.push(c); off += 4; }
+    for (let p = 0; p < 3; p++) for (const a of AXES) { const c = fltCol(`pnt${p}_${a}`, off); c.hash = hash(c.name); cols.push(c); off += 4; }
+    const idc = intCol('id', off); idc.hash = hash('id'); cols.push(idc);
+    return cols;
+  }
+
+  // Generates extra BCSV files for project.newRails and project.railInsertions (placed in layers/base/files/...).
+  newRailFiles(project) {
+    const base = this.known(project.base), zones = this.zones(base), files = new Map(), pathAdds = {};
+    const newRails = Array.isArray(project.newRails) ? project.newRails : [];
+    const insertions = Array.isArray(project.railInsertions) ? project.railInsertions : [];
+    if (!newRails.length && !insertions.length) return { files, pathAdds };
+
+    const usedNo = new Map(), usedId = new Map();
+    const initZone = zName => {
+      if (usedNo.has(zName)) return;
+      const st = this.stage(zName), infoFile = 'jmp/path/commonpathinfo';
+      const rows = st.has(infoFile) ? this.table(st.get(infoFile)).rows : [];
+      usedNo.set(zName, Math.max(-1, ...rows.map(r => r.no ?? -1)));
+      usedId.set(zName, Math.max(-1, ...rows.map(r => r.l_id ?? -1)));
+    };
+
+    for (const nr of newRails) {
+      const zName = nr.zone || base;
+      const zone = zones.find(z => z.name === zName);
+      if (!zone) continue;
+      initZone(zName);
+      const nextNo = nr.no ?? (usedNo.get(zName) + 1);
+      const nextId = nr.l_id ?? (usedId.get(zName) + 1);
+      usedNo.set(zName, Math.max(usedNo.get(zName), nextNo));
+      usedId.set(zName, Math.max(usedId.get(zName), nextId));
+      const columns = this.railPointSchema(zName);
+      const rows = (nr.points || []).map((pt, idx) => {
+        const local = toLocal(zone.place, { position: pt, rotation: [0, 0, 0], scale: [1, 1, 1] }).position;
+        return {
+          point_arg0: nr.speed ?? 10, point_arg1: -1, point_arg2: -1, point_arg3: -1,
+          point_arg4: -1, point_arg5: nr.wait ?? 0, point_arg6: -1, point_arg7: -1,
+          pnt0_x: local[0], pnt0_y: local[1], pnt0_z: local[2],
+          pnt1_x: local[0], pnt1_y: local[1], pnt1_z: local[2],
+          pnt2_x: local[0], pnt2_y: local[1], pnt2_z: local[2],
+          id: idx,
+        };
+      });
+      const rFile = `jmp/path/commonpathpointinfo.${nextNo}`;
+      files.set(`StageData/${zName}.arc/${rFile}`, writeBcsv({ columns, rows }));
+      const infoPath = `StageData/${zName}.arc/jmp/path/commonpathinfo`;
+      (pathAdds[infoPath] ||= []).push({
+        name: nr.name || `Rail${nextId}`, type: 'Linear', closed: nr.closed ? 'CLOSE' : 'OPEN',
+        num_pnt: rows.length, l_id: nextId,
+        path_arg0: -1, path_arg1: 2, path_arg2: -1, path_arg3: -1, path_arg4: -1,
+        usage: 'General', no: nextNo, Path_ID: -1,
+      });
+    }
+
+    // Group insertions by zone + railFile and rewrite each BCSV with contiguous point IDs.
+    const insGroups = new Map();
+    for (const ins of insertions) {
+      const zName = ins.zone || base, k = `${zName}|${ins.railFile}`;
+      if (!insGroups.has(k)) insGroups.set(k, { zName, railFile: ins.railFile, list: [] });
+      insGroups.get(k).list.push(ins);
+    }
+    for (const { zName, railFile, list } of insGroups.values()) {
+      const zone = zones.find(z => z.name === zName), st = this.stage(zName);
+      if (!zone || !st.has(railFile)) continue;
+      const tbl = this.table(st.get(railFile)), rows = tbl.rows.map(r => ({ ...r }));
+      for (const ins of [...list].sort((a, b) => (b.afterIndex ?? 0) - (a.afterIndex ?? 0))) {
+        const at = Math.max(0, Math.min(rows.length, (ins.afterIndex ?? rows.length - 1) + 1));
+        const baseRow = rows[Math.max(0, at - 1)] || rows[0] || {};
+        const local = toLocal(zone.place, { position: ins.position, rotation: [0, 0, 0], scale: [1, 1, 1] }).position;
+        rows.splice(at, 0, {
+          ...baseRow,
+          point_arg0: ins.speed ?? baseRow.point_arg0 ?? 10,
+          point_arg5: ins.wait ?? baseRow.point_arg5 ?? 0,
+          pnt0_x: local[0], pnt0_y: local[1], pnt0_z: local[2],
+          pnt1_x: local[0], pnt1_y: local[1], pnt1_z: local[2],
+          pnt2_x: local[0], pnt2_y: local[1], pnt2_z: local[2],
+        });
+      }
+      rows.forEach((r, i) => { r.id = i; });
+      files.set(`StageData/${zName}.arc/${railFile}`, writeBcsv({ columns: tbl.columns, rows }));
+    }
+    return { files, pathAdds };
+  }
+
   // Writes the mod to `folder` (made new). `play`: { stage, scenario, character } starts the game in the stage.
   buildMod(project, folder, { code, play = null } = {}) {
-    const patches = this.patches(project), numbers = this.physics(project), luigi = this.physics(project, 1), id = modId(project.name), models = this.ownModels(project), lines = {}, songs = [];
+    const patches = this.patches(project), extraRails = this.newRailFiles(project), numbers = this.physics(project), luigi = this.physics(project, 1), id = modId(project.name), models = this.ownModels(project), lines = {}, songs = [];
+    for (const [infoPath, addRows] of Object.entries(extraRails.pathAdds)) {
+      const st = this.stage(infoPath.split('/')[1].replace(/\.arc$/, '')), infoTbl = st.has('jmp/path/commonpathinfo') ? this.table(st.get('jmp/path/commonpathinfo')) : null;
+      const allowed = infoTbl?.columns?.length ? new Set(infoTbl.columns.map(c => c.name)) : null;
+      const filtered = addRows.map(r => Object.fromEntries(Object.entries(r).filter(([c]) => !allowed || allowed.has(c))));
+      if (!patches[infoPath]) patches[infoPath] = { patch: 1, key: this.keyOf(infoPath), add: filtered };
+      else patches[infoPath] = { ...patches[infoPath], add: [...(patches[infoPath].add || []), ...filtered] };
+    }
     for (const { path: at, table, row, value } of changesOf(Object.fromEntries(Object.entries(project.tables || {}).filter(([k]) => /^(Texts|Music)\//.test(k))), at => this.ownTable(at) || this.gameTable(at)))
       if (at.startsWith('Texts/')) lines[table.rows[row].id] = value; else if (value) songs.push(`music ${at.slice(6)} ${SONGS[value - 1][0]}`);
     if (fs.existsSync(folder)) throw new Error(`${folder} is already there.`);
@@ -600,6 +796,7 @@ class Galaxy {
     fs.mkdirSync(path.join(folder, 'layers/base'), { recursive: true });
     for (const [gamePath, data] of made.files) write(`layers/base/files/${gamePath}`, typeof data === 'string' ? fs.readFileSync(data) : data);
     for (const [gamePath, patch] of Object.entries(made.patches)) write(`layers/base/patches/${gamePath}.json`, JSON.stringify(patch, null, 1));
+    for (const [file, data] of extraRails.files) write(`layers/base/files/${file}`, data);
     for (const [file, data] of models) write(`layers/base/files/${file}`, data);
     if (Object.keys(lines).length) write('layers/base/merge/MessageData/messages.json', JSON.stringify({ lines }, null, 1));
     if (needsCode) {

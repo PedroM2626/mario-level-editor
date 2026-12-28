@@ -31,9 +31,11 @@ const CHANGES = [
   ['function objectById(id) { return objects().find(object => object.id === id) || null; }',
     "function objectById(id) { if (id === '__live_mario__' && liveMarioObj) return liveMarioObj; return objects().find(object => object.id === id) || null; }"],
   ['function setTransform(id, transform) {\n  const object = objectById(id);',
-    "function setTransform(id, transform) {\n  if (id === '__live_mario__' && liveMarioObj) { liveMarioObj.transform = cloneTransform(transform); liveDragUntil = Date.now() + 250; view?.moveNode('__live_mario__', transform.position, transform.rotation); window.smsGalaxy.liveDrag?.(transform.position); return; }\n  const object = objectById(id);"],
+    "function setTransform(id, transform) {\n  if (id === '__live_mario__' && liveMarioObj) { liveMarioObj.transform = cloneTransform(transform); liveDragUntil = Date.now() + 250; view?.moveNode('__live_mario__', transform.position, transform.rotation); window.smsGalaxy.liveDrag?.(transform.position); return; }\n  const object = objectById(id); if (object) window.smsGalaxy.liveMoveObject?.(object, transform);"],
+  ['scene.add(wireGroup);',
+    "scene.add(wireGroup);\n  const gxLineGroup = new THREE.Group(); scene.add(gxLineGroup);\n  function setLines(groups) { while (gxLineGroup.children.length) { const ch = gxLineGroup.children.pop(); ch.geometry?.dispose(); ch.material?.dispose(); } for (const g of groups || []) { if (!g.points || g.points.length < 2) continue; const geo = new THREE.BufferGeometry().setFromPoints(g.points.map(p => new THREE.Vector3(p[0], p[1], p[2]))); const mat = new THREE.LineBasicMaterial({ color: g.color ?? 0x38bdf8, transparent: true, opacity: g.opacity ?? 0.9, depthTest: g.depthTest !== false }); gxLineGroup.add(g.mode === 'segments' ? new THREE.LineSegments(geo, mat) : new THREE.Line(geo, mat)); } }"],
   ['getCamera: () => ({ position: camera.position.toArray(), yaw: look.yaw, pitch: look.pitch }),',
-    "moveNode(id, pos, rot) { const e = nodes.get(id); if (!e) return false; e.root.position.set(pos[0], pos[1], pos[2]); if (rot) e.root.rotation.set(rot[0] * DEG, rot[1] * DEG, rot[2] * DEG, 'ZYX'); return true; },\n    getCamera: () => ({ position: camera.position.toArray(), yaw: look.yaw, pitch: look.pitch }),"],
+    "moveNode(id, pos, rot) { const e = nodes.get(id); if (!e) return false; e.root.position.set(pos[0], pos[1], pos[2]); if (rot) e.root.rotation.set(rot[0] * DEG, rot[1] * DEG, rot[2] * DEG, 'ZYX'); return true; },\n    setLines,\n    getCamera: () => ({ position: camera.position.toArray(), yaw: look.yaw, pitch: look.pitch }),"],
 ];
 const EXPORTS = `
 let liveMarioObj = null, liveDragUntil = 0;
@@ -63,7 +65,7 @@ window.smsEditor = {
       view.setCamera({ position: [x + Math.sin(yaw) * dist, y + 550, z + Math.cos(yaw) * dist], yaw, pitch: -0.38 });
     }
   },
-  change, flash, refresh() { syncScene(); renderOutline(); },
+  change, flash, refresh() { syncScene(); renderOutline(); }, setLines(groups) { view?.setLines(groups || []); },
 };
 `;
 
@@ -81,6 +83,8 @@ const GALAXY_TOOLS = `<button id="gx-settings" class="subtle" title="Stage skybo
 <span id="gx-live-coords" class="gx-live-coords" hidden></span>
 <label id="gx-live-follow-wrap" class="world-check" hidden title="Follow Mario with the 3D editor camera while playing"><input id="gx-live-follow" type="checkbox"><span>Follow</span></label>
 <button id="gx-live-tp" class="subtle" hidden title="Teleport Mario in the running game to the selected object">TP Mario</button>
+<button id="gx-prefabs" class="subtle" title="Save and reuse groups of objects across stages">Prefabs</button>
+<button id="gx-validate" class="subtle" title="Check this stage for broken switches, missing rails, gravity, or ROM limits">Validate</button>
 <button id="gx-challenge" class="subtle" title="Modes for the whole stage, and a randomizer with a seed">Modes and randomizer</button>
 <button id="gx-own-model" class="subtle gx-sm64" title="Import a .glb or .obj model with solid ground into this course">Add .glb/.obj</button>
 <label class="world-level-picker gx-who"><span>Play as</span><select id="gx-character" aria-label="Who plays"><option>Mario</option><option>Luigi</option><option>Wario</option><option>Yoshi</option></select></label>
@@ -107,7 +111,8 @@ function page(launcher) {
   section = put(section, '<div id="world-piece-fields"', `${PROPERTIES}<div id="world-piece-fields"`);
   section = put(section, '<div id="world-export-menu" class="world-menu world-export-menu" popover>', `<div id="world-export-menu" class="world-menu world-export-menu" popover>
     <button class="world-menu-item gx-galaxy" data-world-export="mod"><strong>Nebula mod (folder)</strong><small>Table patches Nebula loads over your own game. Nothing of the game is in it.</small></button>
-    <button class="world-menu-item gx-rom" data-world-export="rom"><strong>Whole ROM</strong><small>Your own cartridge with the level in it, for any emulator. It holds the whole game: keep it to yourself.</small></button>`);
+    <button class="world-menu-item gx-rom" data-world-export="rom"><strong>Whole ROM</strong><small>Your own cartridge with the level in it, for any emulator. It holds the whole game: keep it to yourself.</small></button>
+    <button id="gx-export-pack" type="button" class="world-menu-item"><strong>Export pack (multi-stage)</strong><small>Merge multiple saved stages of this game into one mod, Lua pack, ROM, or archive folder.</small></button>`);
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Mario level editor</title>
 <link rel="stylesheet" href="/src/style.css"><link rel="stylesheet" href="/public/editor.css"></head><body>
 <header class="gx-header"><strong>Mario level editor</strong><div class="gx-games" role="group" aria-label="Game"><button data-game="galaxy">Super Mario Galaxy</button><button data-game="sunshine">Super Mario Sunshine</button><button data-game="sm64">Super Mario 64</button><button data-game="sm64ds">Super Mario 64 DS</button></div><span id="gx-notice"></span></header>

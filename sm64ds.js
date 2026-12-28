@@ -512,6 +512,18 @@ class Sm64ds {
     const out = lines.map((op, i) => { const at = AT.spare + i * 4; return [at, op.load !== undefined ? (0xe59f0000 | op.load << 12 | pool + op.from * 4 - at - 8) >>> 0 : op === 'leave' ? branch(at, AT.leave) : op === AT.startFile || op === AT.startStage ? branch(at, op, true) : op]; });
     return [[AT.boot, branch(AT.boot, AT.spare)], [AT.keys, branch(AT.keys, AT.leave)], ...out, ...saved.map((v, i) => [pool + i * 4, v])];
   }
+  links(scene, project = {}) {
+    const lines = [], edits = project.edits || {};
+    const stage = this.stage(scene), ptsAll = stage.spots.filter(s => s.kind === 2);
+    for (const p of this.paths(scene)) {
+      const pts = ptsAll.slice(p.first, p.first + p.count).map(s => {
+        const id = `${scene}|spot|2|${s.at}`;
+        return edits[id]?.transform?.position || s.position;
+      });
+      if (pts.length >= 2) lines.push({ color: 0x38bdf8, mode: 'strip', opacity: 0.9, points: pts });
+    }
+    return { lines, nextFreeSwitch: {}, stats: { switchGroups: 0, railCount: lines.length } };
+  }
   file(project) { return { name: `${String(project.name).replace(/[^\w -]+/g, '').trim() || 'level'}.nds`, data: this.build(project) }; }
 }
 module.exports = { Sm64ds, STAGES, CHARACTERS };

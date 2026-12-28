@@ -103,8 +103,64 @@
       make('h3', { textContent: 'Ready-made' }), ...READY.map(([name, title, modes]) => button(name, title, () => put(c => { c.modes = { ...c.modes, ...Object.fromEntries(Object.entries(modes).filter(([id]) => offers.modes.find(m => m.id === id).count)) }; }), 'gx-table')),
       make('h3', { textContent: 'Share' }), button('Copy the challenge code', 'The stage, its modes and seed: your own edits are not in it', async () => { const code = await window.sms.ask('code', editor().project); await navigator.clipboard.writeText(code).catch(() => window.prompt('The code:', code)); editor().flash('Challenge code copied. It has the modes and the randomizer, not your own edits.'); }, 'gx-table'),
       button('Use a code…', 'Of this same stage', useCode, 'gx-table'), make('h3', { textContent: 'More' }), button('Keep as edits of the level', 'Shows them in the 3D view, to change one by one', keep, 'gx-table'),
+      button('Batch / RL Curriculum…', 'Export N seeded randomizer variants or a progressive curriculum with manifest.json', openBatch, 'gx-table'),
       button('Turn everything off', 'The level as you edited it', () => { editor().change('Modes off', () => { delete editor().project.challenge; }); window.smsGalaxy?.syncLiveMode?.({}); render(); }, 'gx-table'));
     try { offers = await window.sms.ask('offers', editor().project); render(); tell(); } catch (error) { main.replaceChildren(make('p', { className: 'gx-error', textContent: error.message })); }
   });
+
+  function openBatch() {
+    const kindSel = make('select', {}, new Option('Randomizer variants (seeded)', 'random'), new Option('Progressive RL curriculum', 'curriculum'));
+    const countInp = quiet(make('input', { type: 'number', min: 1, max: 200, value: '10' }));
+    const prefixInp = quiet(make('input', { value: 'rl' }));
+    const levelSel = make('select', {}, new Option('Light', 'light'), new Option('Hard', 'hard'), new Option('Chaos', 'chaos'));
+    const modeInp = quiet(make('input', { value: 'platforms', title: 'Comma-separated mode IDs (e.g. platforms,spins)' }));
+    const fromInp = quiet(make('input', { value: '1.0', className: 'gx-short' }));
+    const toInp = quiet(make('input', { value: '2.5', className: 'gx-short' }));
+    const filesCheck = make('input', { type: 'checkbox', checked: false });
+    const status = make('p', { className: 'helper', textContent: 'Exports project.json variants + manifest.json under .local/exports/batch-…/' });
+    const runBtn = button('Generate batch', 'Create all variants now', async () => {
+      runBtn.disabled = true;
+      status.textContent = 'Generating…';
+      try {
+        const res = await window.sms.ask('batchExport', editor().project, {
+          kind: kindSel.value,
+          count: Number(countInp.value) || 10,
+          seedPrefix: prefixInp.value.trim() || 'rl',
+          level: levelSel.value,
+          curriculumMode: modeInp.value.trim() || 'platforms',
+          from: Number(fromInp.value) || 1.0,
+          to: Number(toInp.value) || 2.5,
+          exportStageFiles: filesCheck.checked,
+        });
+        status.textContent = `Generated ${res.count} variants in ${res.outDir}`;
+        editor().flash(`Generated ${res.count} RL batch variants.`);
+      } catch (err) {
+        status.textContent = err.message || String(err);
+        editor().flash(err.message || String(err), true);
+      } finally { runBtn.disabled = false; }
+    }, '');
+    const drawForm = () => {
+      const isCur = kindSel.value === 'curriculum';
+      main.replaceChildren(
+        make('section', {},
+          make('h3', { textContent: 'Batch / RL Curriculum Generator' }),
+          make('label', { className: 'gx-row' }, make('span', { textContent: 'Kind' }), kindSel),
+          make('label', { className: 'gx-row' }, make('span', { textContent: 'Count (1–200)' }), countInp),
+          ...(!isCur ? [
+            make('label', { className: 'gx-row' }, make('span', { textContent: 'Seed prefix' }), prefixInp),
+            make('label', { className: 'gx-row' }, make('span', { textContent: 'Intensity' }), levelSel),
+          ] : [
+            make('label', { className: 'gx-row' }, make('span', { textContent: 'Mode(s)' }), modeInp),
+            make('label', { className: 'gx-row' }, make('span', { textContent: 'Range (from → to)' }), make('div', { className: 'gx-values' }, fromInp, '→', toInp)),
+          ]),
+          make('label', { className: 'world-check' }, filesCheck, make('span', { textContent: 'Also write native stage files (slower)' })),
+          runBtn,
+          status,
+        ),
+      );
+    };
+    kindSel.addEventListener('change', drawForm);
+    drawForm();
+  }
   dialog.addEventListener('close', () => { $('gx-dialog-search').hidden = false; });
 })();

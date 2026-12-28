@@ -389,6 +389,11 @@ function createLiveBridge(config) {
       if (parts[0] === 'sm64phys' && parts.length >= 4) return sendBox(2, parts[1], parts[2], parts[3]);
       if (parts[0] === 'pace' && parts.length >= 2) return sendBox(3, parts[1], parts[2] ?? -1, parts[3] ?? -1);
       if (parts[0] === 'lives' && parts.length >= 2) return sendBox(3, -1, -1, parts[1]);
+      if (parts[0] === 'moveobj' && parts.length >= 7) {
+        await sendBox(4, parts[1], parts[2], parts[3]);
+        await new Promise(r => setTimeout(r, 20));
+        return sendBox(5, parts[4], parts[5], parts[6]);
+      }
       return { ok: false, note: `Unknown sm64 live command "${parts[0]}".` };
     }
     if (game === 'sunshine' && parts[0] === 'tp' && parts.length >= 4) {

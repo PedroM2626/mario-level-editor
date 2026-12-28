@@ -12,7 +12,7 @@ const { Own, standing, resized, columns, told } = require('../own');
 const sm64Own = require('../sm64-own');
 const pak = require('../pak');
 const dolphin = require('../dolphin');
-const { luaMod } = require('../sm64-coop');
+const { luaMod, luaPack } = require('../sm64-coop');
 
 // --- Challenge modes & reproducible randomizer ---
 function fakeLib() {
@@ -386,4 +386,138 @@ test('sm64ds-port: buildLvlm encodes valid LVLM v1 sections for moved/added obje
   assert.strictEqual(res.data[4], 1); // version
   assert.strictEqual(res.data[5], 6); // level 6
   assert.strictEqual(res.data.readUInt16LE(6), 3); // 3 sections
+});
+
+// --- Prefabs / obstacle templates ---
+test('prefabs: save relative to centroid, list, instantiate at anchor, delete', () => {
+  const prefabs = require('../prefabs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mle-prefab-'));
+  try {
+    const saved = prefabs.savePrefab(tmp, 'galaxy', 'Jump Trio', [
+      { id: 's|o|0', type: 'Block', label: 'Block A', category: 'interactive', transform: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] } },
+      { id: 's|o|1', type: 'Block', label: 'Block B', category: 'interactive', transform: { position: [200, 100, 0], rotation: [0, 90, 0], scale: [1, 2, 1] }, values: { Obj_arg0: 3 } },
+    ]);
+    assert.strictEqual(saved.count, 2);
+    assert.deepStrictEqual(saved.items[0].offset, [-100, -50, 0]);
+    assert.deepStrictEqual(saved.items[1].offset, [100, 50, 0]);
+    const list = prefabs.listPrefabs(tmp, 'galaxy');
+    assert.strictEqual(list.length, 1);
+    const placed = prefabs.instantiatePrefab(list[0], [1000, 500, 200], { zone: 'TestZone' });
+    assert.strictEqual(placed.length, 2);
+    assert.deepStrictEqual(placed[0].transform.position, [900, 450, 200]);
+    assert.deepStrictEqual(placed[1].transform.position, [1100, 550, 200]);
+    assert.strictEqual(placed[1].values.Obj_arg0, 3);
+    assert.strictEqual(placed[0].zone, 'TestZone');
+    prefabs.deletePrefab(tmp, 'galaxy', saved.file);
+    assert.strictEqual(prefabs.listPrefabs(tmp, 'galaxy').length, 0);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+// --- Pre-Play Validator ---
+test('validator: detects Galaxy orphan switch & missing rail, SM64 s16 OOB, DS overflow, Sunshine bad scale', () => {
+  const { validateStage } = require('../validator');
+  const fakeGx = {
+    load: () => ({
+      zones: [{ name: 'Z1' }],
+      objects: [
+        { id: 'o1', label: 'Door', table: 'objinfo', zoneName: 'Z1', name: 'Door', model: 'obj', transform: { position: [0, 0, 0], scale: [1, 1, 1] }, row: { SW_APPEAR: 5, CommonPath_ID: 42 } },
+      ],
+    }),
+    rails: () => new Map(),
+    support: () => ({ how: 'same' }),
+  };
+  const gxReport = validateStage('galaxy', fakeGx, { base: 'Z1', edits: {}, added: [] });
+  assert.strictEqual(gxReport.ok, false);
+  assert.ok(gxReport.errors.some(e => e.code === 'missing-rail'));
+  assert.ok(gxReport.warnings.some(w => w.code === 'orphan-switch'));
+
+  const sm64Rep = validateStage('sm64', {}, { base: 'bob-1', edits: { 'bob-1|obj|0': { transform: { position: [40000, 0, 0] } } }, added: [] });
+  assert.strictEqual(sm64Rep.ok, false);
+  assert.ok(sm64Rep.errors.some(e => e.code === 's16-overflow'));
+
+  const dsRep = validateStage('sm64ds', { stage: () => ({ number: 1 }), load: () => ({}), roomLeft: () => 8 }, { base: 'stage-1', edits: {}, added: [{ uid: 'a1', label: 'Goomba', transform: { position: [0, 0, 0] } }] });
+  assert.strictEqual(dsRep.ok, false);
+  assert.ok(dsRep.errors.some(e => e.code === 'overlay-full'));
+
+  const smsRep = validateStage('sunshine', {}, { base: 'dolpic0', edits: { '0': { transform: { position: [0, 0, 0], scale: [1, 0, 1] } } }, added: [] });
+  assert.ok(smsRep.warnings.some(w => w.code === 'bad-scale'));
+});
+
+// --- SM64 Live Object Move & Multi-stage Pack Export ---
+test('sm64-coop: luaMod supports live object move (kind 4/5) and luaPack builds multi-stage script', () => {
+  const fakeSm64 = {
+    known: s => s,
+    scene: s => ({ number: s.startsWith('bob') ? 9 : 24, index: 1, level: {} }),
+    placed: () => [{ id: 'bob-1|obj|0', position: [100, 200, 300], behaviour: 1, model: 1 }],
+    item: () => ({ scene: 'bob-1', behaviour: 1, model: 1, param: 0, acts: 0x1f }),
+    behaviour: () => 'bhvGoomba',
+    settled: () => ({ param: 0, acts: 0x1f }),
+  };
+  const lua = luaMod(fakeSm64, { base: 'bob-1', name: 'Bob', edits: {}, added: [] });
+  assert.ok(lua.includes('pending_orig'));
+  assert.ok(lua.includes('kind == 4'));
+  assert.ok(lua.includes('kind == 5'));
+
+  const pack = luaPack(fakeSm64, [
+    { base: 'bob-1', name: 'Bob Stage', edits: { 'bob-1|obj|0': { removed: true } }, added: [] },
+    { base: 'wf-1', name: 'WF Stage', edits: {}, added: [] },
+  ], { name: 'My Campaign' });
+  assert.ok(pack.includes('-- name: My Campaign'));
+  assert.ok(pack.includes(`[${9 * 16 + 1}]`));
+  assert.ok(pack.includes(`[${24 * 16 + 1}]`));
+});
+
+test('pack: exportGalaxyPack merges patches and files from multiple stages into one Nebula mod', () => {
+  const { exportPack } = require('../pack');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mle-pack-'));
+  try {
+    const fakeLib = {
+      gameId: 'RMGE01',
+      buildMod(project, folder) {
+        fs.mkdirSync(path.join(folder, 'layers/base/patches/StageData'), { recursive: true });
+        fs.writeFileSync(path.join(folder, 'luma.json'), JSON.stringify({ format: '1.0', layers: [{ name: 'base' }] }));
+        fs.writeFileSync(path.join(folder, `layers/base/patches/StageData/${project.base}.json`), JSON.stringify({ patch: 1, key: ['#'], set: [{ where: { '#': 0 }, values: { pos_x: 1 } }] }));
+        return { id: project.base, folder, tables: 1, numbers: 0, left: [], brought: 0 };
+      },
+    };
+    const outDir = path.join(tmp, 'merged');
+    const res = exportPack({ game: 'galaxy', projects: [{ base: 'StageA', name: 'A' }, { base: 'StageB', name: 'B' }], lib: fakeLib, outDir, name: 'Test Pack' });
+    assert.strictEqual(res.stages, 2);
+    assert.strictEqual(res.tables, 2);
+    assert.ok(fs.existsSync(path.join(outDir, 'luma.json')));
+    assert.ok(fs.existsSync(path.join(outDir, 'layers/base/patches/StageData/StageA.json')));
+    assert.ok(fs.existsSync(path.join(outDir, 'layers/base/patches/StageData/StageB.json')));
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+// --- RL Batch & Curriculum Generator ---
+test('batch: generates deterministic random variants and linear curriculum with manifest.json', () => {
+  const { generateBatch } = require('../batch');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mle-batch-'));
+  try {
+    const base = { format: 'sms-world', game: 'galaxy', name: 'Test', base: 'TestStage', edits: {}, added: [], physics: {} };
+    const r = generateBatch({ input: base, outDir: path.join(tmp, 'rand'), kind: 'random', count: 3, seedPrefix: 'exp', level: 'hard', lib: fakeLib() });
+    assert.strictEqual(r.count, 3);
+    const mRand = JSON.parse(fs.readFileSync(r.manifestFile, 'utf8'));
+    assert.strictEqual(mRand.format, 'mle-rl-batch');
+    assert.strictEqual(mRand.variants[0].id, 'exp-001');
+    assert.ok(mRand.variants[0].changes > 0);
+
+    const c = generateBatch({ input: base, outDir: path.join(tmp, 'curr'), kind: 'curriculum', count: 4, curriculumMode: 'platforms', from: 1.0, to: 2.5, lib: fakeLib() });
+    const mCurr = JSON.parse(fs.readFileSync(c.manifestFile, 'utf8'));
+    assert.strictEqual(mCurr.variants.length, 4);
+    assert.strictEqual(mCurr.variants[0].params.modes.platforms, 1);
+    assert.strictEqual(mCurr.variants[3].params.modes.platforms, 2.5);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+// --- page.js patch verification against real sms-launcher world-editor.js ---
+test('page: editorScript patches launcher world-editor.js cleanly if present', t => {
+  const src = path.join(__dirname, '..', '.local', 'sms-launcher-src', 'src', 'world-editor.js');
+  if (!fs.existsSync(src)) return t.skip('local sms-launcher-src not present');
+  const { editorScript } = require('../page');
+  const patched = editorScript(fs.readFileSync(src, 'utf8'));
+  assert.ok(patched.includes('function setLines(groups)'));
+  assert.ok(patched.includes('liveMoveObject'));
+  assert.ok(patched.includes('moveNode(id, pos, rot)'));
 });
