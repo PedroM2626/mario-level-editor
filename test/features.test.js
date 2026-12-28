@@ -545,3 +545,97 @@ test('server: default port is 8770 to avoid conflict with orbit-rl-lab on 8765',
   const { settings } = require('../server');
   assert.strictEqual(settings().port, 8770);
 });
+
+// --- Sim-to-real validation bridge (eval-bridge.js) ---
+test('eval-bridge: parses Galaxy & SM64 full telemetry, maps Orbit keys, computes Wilson CI', () => {
+  const { parseGalaxyTelemetry, parseSm64Telemetry, keysToController, wilson, GALAXY_BUTTONS, SM64_BUTTONS } = require('../eval-bridge');
+  const gxText = 'P HeavensDoorGalaxy 1 2 3 0 90 0\nT HeavensDoorGalaxy 1 42 10.50 20.00 -30.25 1.00 -2.00 3.00 0.00 -1.00 0.00 0.00 90.00 0.00 1 4 12 0 1 100.00 200.00 300.00 1.00 0.00 0.00 0.00 1.00 0.00 0.00 0.00 1.00\n';
+  const gx = parseGalaxyTelemetry(gxText);
+  assert.strictEqual(gx.stage, 'HeavensDoorGalaxy');
+  assert.strictEqual(gx.frame, 42);
+  assert.deepStrictEqual(gx.position, [10.5, 20, -30.25]);
+  assert.deepStrictEqual(gx.velocity, [1, -2, 3]);
+  assert.deepStrictEqual(gx.gravity, [0, -1, 0]);
+  assert.strictEqual(gx.grounded, true);
+  assert.strictEqual(gx.health, null); // honestly absent in smg_game.dll
+  assert.strictEqual(gx.lives, 4);
+  assert.strictEqual(gx.coins, 12);
+  assert.strictEqual(gx.complete, true);
+  assert.strictEqual(gx.dead, false);
+  assert.strictEqual(gx.readonly, true);
+
+  const sm64 = parseSm64Telemetry('eval_state=T 9-1 2 100 100 200 300 5 -10 2 0 -1 0 0 180 0 0 4 7 0 0 50 150 250 0.00 0.00 1.00 8\n');
+  assert.strictEqual(sm64.stage, '9-1');
+  assert.strictEqual(sm64.health, 8);
+  assert.strictEqual(sm64.grounded, false);
+  assert.deepStrictEqual(sm64.camera.dir, [0, 0, 1]);
+
+  const gCtrl = keysToController(['w', 'd', 'space', 'e'], 'galaxy');
+  assert.ok(Math.abs(gCtrl.stickX - Math.SQRT1_2) < 1e-6);
+  assert.ok(Math.abs(gCtrl.stickY - Math.SQRT1_2) < 1e-6);
+  assert.strictEqual(gCtrl.buttons, GALAXY_BUTTONS.space);
+  assert.strictEqual(gCtrl.shake, true);
+
+  const sCtrl = keysToController(['w', 'space', 'shift'], 'sm64');
+  assert.strictEqual(sCtrl.stickY, 1);
+  assert.strictEqual(sCtrl.buttons, SM64_BUTTONS.space | SM64_BUTTONS.shift);
+
+  const [lo, hi] = wilson(30, 32);
+  assert.ok(lo > 0.78 && lo < 0.85 && hi > 0.96 && hi <= 1);
+});
+
+test('server: /api/eval/* serves telemetry, forwards virtual input, and blocks cheat commands in eval mode', async t => {
+  const dgram = require('dgram'), http = require('http');
+  const { createApp, settings } = require('../server');
+  const port = 18794;
+  const app = createApp({ ...settings(), port });
+  await new Promise(r => app.listen(port, '127.0.0.1', r));
+  t.after(() => app.close());
+
+  const sender = dgram.createSocket('udp4');
+  t.after(() => sender.close());
+  await new Promise(r => sender.bind(0, '127.0.0.1', r));
+
+  const post = (urlPath, body) => new Promise((resolve, reject) => {
+    const data = JSON.stringify(body);
+    const req = http.request({ host: '127.0.0.1', port, path: urlPath, method: 'POST', headers: { 'Content-Type': 'application/json', 'x-level-editor': '1', 'Content-Length': Buffer.byteLength(data) } }, res => {
+      let buf = '';
+      res.on('data', c => { buf += c; });
+      res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(buf) }));
+    });
+    req.on('error', reject);
+    req.end(data);
+  });
+  const get = urlPath => new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port, path: urlPath }, res => {
+      let buf = '';
+      res.on('data', c => { buf += c; });
+      res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(buf) }));
+    }).on('error', reject);
+  });
+
+  // Send a full T telemetry packet via UDP
+  const pkt = 'P TestGalaxy 1 2 3 0 0 0\nT TestGalaxy 1 9 10 20 30 1 2 3 0 -1 0 0 45 0 1 4 5 0 0 0 100 200 1 0 0 0 1 0 0 0 1\n';
+  await new Promise(r => sender.send(Buffer.from(pkt), port + 1, '127.0.0.1', r));
+  await new Promise(r => setTimeout(r, 40));
+
+  const st = await get('/api/eval/state?game=galaxy');
+  assert.strictEqual(st.status, 200);
+  assert.strictEqual(st.json.stage, 'TestGalaxy');
+  assert.strictEqual(st.json.capabilities.inputInject, true);
+
+  // Enable pure read-only eval mode -> cheat command must return 403
+  assert.strictEqual((await post('/api/eval/mode', { active: true, game: 'galaxy' })).status, 200);
+  const blocked = await post('/api/live/cmd', { game: 'galaxy', cmd: 'tp 0 0 0' });
+  assert.strictEqual(blocked.status, 403);
+
+  // Action succeeds & emits inp command over UDP
+  const gotInp = new Promise(resolve => sender.on('message', msg => { const s = msg.toString('utf8').trim(); if (s.startsWith('inp ')) resolve(s); }));
+  const act = await post('/api/eval/action', { game: 'galaxy', action: ['w', 'space'] });
+  assert.strictEqual(act.status, 200);
+  assert.ok((await gotInp).startsWith('inp 0.000 1.000 1 '));
+
+  // Disable eval mode -> cheat commands allowed again
+  await post('/api/eval/mode', { active: false, game: 'galaxy' });
+  assert.strictEqual((await post('/api/live/cmd', { game: 'galaxy', cmd: 'tp 0 0 0' })).status, 200);
+});

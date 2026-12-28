@@ -773,7 +773,7 @@ class Galaxy {
   }
 
   // Writes the mod to `folder` (made new). `play`: { stage, scenario, character } starts the game in the stage.
-  buildMod(project, folder, { code, play = null } = {}) {
+  buildMod(project, folder, { code, play = null, evalMode = false } = {}) {
     const patches = this.patches(project), extraRails = this.newRailFiles(project), numbers = this.physics(project), luigi = this.physics(project, 1), id = modId(project.name), models = this.ownModels(project), lines = {}, songs = [];
     for (const [infoPath, addRows] of Object.entries(extraRails.pathAdds)) {
       const st = this.stage(infoPath.split('/')[1].replace(/\.arc$/, '')), infoTbl = st.has('jmp/path/commonpathinfo') ? this.table(st.get('jmp/path/commonpathinfo')) : null;
@@ -792,7 +792,7 @@ class Galaxy {
     const needsCode = Boolean(numbers.length || luigi.length || songs.length || play || lives || retry);
     if (needsCode && !fs.existsSync(code)) throw new Error('Mario\'s physics, music and Play need the editor\'s game code: run build-mod.bat once.');
     write('luma.json', JSON.stringify({ format: '1.0', id, version: '1.0.0', name: project.name, summary: `Changes to ${this.label(project.base)} made in the level editor.`.slice(0, 120), authors: ['level-editor'],
-      game: { id: 'RMG', regions: [this.gameId] }, layers: [{ name: 'base' }], ...made.classes.length && { pre_standard: { layers: { base: { object_classes: made.classes } } } }, ...needsCode && { code: { platforms: ['windows-x64'] } } }, null, 2));
+      game: { id: 'RMG', regions: [this.gameId] }, layers: [{ name: 'base' }], ...evalMode && { permissions: ['input.inject'] }, ...made.classes.length && { pre_standard: { layers: { base: { object_classes: made.classes } } } }, ...needsCode && { code: { platforms: ['windows-x64'] } } }, null, 2));
     fs.mkdirSync(path.join(folder, 'layers/base'), { recursive: true });
     for (const [gamePath, data] of made.files) write(`layers/base/files/${gamePath}`, typeof data === 'string' ? fs.readFileSync(data) : data);
     for (const [gamePath, patch] of Object.entries(made.patches)) write(`layers/base/patches/${gamePath}.json`, JSON.stringify(patch, null, 1));

@@ -6,6 +6,7 @@
 //   - Super Mario 64 DS (melonDS): persistent TCP connection to native ARM9 GDB stub (127.0.0.1:3333)
 const dgram = require('dgram'), net = require('net'), fs = require('fs'), path = require('path');
 const { spawn } = require('child_process');
+const { parseGalaxyTelemetry, parseSm64Telemetry } = require('./eval-bridge');
 
 // Parse COFF symbol table of a PE executable (e.g. sms.exe) to find a global variable's RVA.
 function findCoffRva(exePath, symbolName) {
@@ -182,6 +183,7 @@ function createGdbClient(port) {
 function createLiveBridge(config) {
   const clients = new Set(); // { res, game }
   const states = { galaxy: null, sunshine: null, sm64: null, sm64ds: null };
+  const telemetries = { galaxy: null, sunshine: null, sm64: null, sm64ds: null };
   const lastSig = { galaxy: '', sunshine: '', sm64: '', sm64ds: '' };
   let liveUdp = null, galaxyDir = null, smsRva = null, pollTimer = null, polling = false, scanTick = 0;
   let sm64Scanned = false, sm64LastScan = 0, sm64CmdSeq = 1;
@@ -210,10 +212,13 @@ function createLiveBridge(config) {
       const sock = dgram.createSocket('udp4');
       sock.on('error', () => { try { sock.close(); } catch (_) {} liveUdp = null; });
       sock.on('message', (msg, rinfo) => {
-        const parts = msg.toString('utf8').trim().split(/\s+/);
-        if (parts[0] === 'P' && parts.length >= 8) {
-          const vals = parts.slice(2, 8).map(Number);
-          if (vals.every(Number.isFinite)) publish('galaxy', { stage: parts[1], position: vals.slice(0, 3), rotation: vals.slice(3, 6), port: rinfo.port });
+        const text = msg.toString('utf8');
+        const tele = parseGalaxyTelemetry(text);
+        if (tele) telemetries.galaxy = { ...tele, port: rinfo.port, at: Date.now() };
+        const m = /^P\s+(\S+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)/m.exec(text);
+        if (m) {
+          const vals = m.slice(2).map(Number);
+          if (vals.every(Number.isFinite)) publish('galaxy', { stage: m[1], position: vals.slice(0, 3), rotation: vals.slice(3, 6), port: rinfo.port });
         }
       });
       sock.bind(livePort, '127.0.0.1');
@@ -241,10 +246,13 @@ function createLiveBridge(config) {
           try {
             const st = fs.statSync(poseFile);
             if (Date.now() - st.mtimeMs < 4000) {
-              const parts = fs.readFileSync(poseFile, 'utf8').trim().split(/\s+/);
-              if (parts[0] === 'P' && parts.length >= 8) {
-                const vals = parts.slice(2, 8).map(Number);
-                if (vals.every(Number.isFinite)) publish('galaxy', { stage: parts[1], position: vals.slice(0, 3), rotation: vals.slice(3, 6) });
+              const text = fs.readFileSync(poseFile, 'utf8');
+              const tele = parseGalaxyTelemetry(text);
+              if (tele) telemetries.galaxy = { ...tele, at: Date.now() };
+              const m = /^P\s+(\S+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)/m.exec(text);
+              if (m) {
+                const vals = m.slice(2).map(Number);
+                if (vals.every(Number.isFinite)) publish('galaxy', { stage: m[1], position: vals.slice(0, 3), rotation: vals.slice(3, 6) });
               }
             }
           } catch (_) {}
@@ -281,7 +289,10 @@ function createLiveBridge(config) {
             || (process.env.APPDATA ? findNewestFile(path.join(process.env.APPDATA, 'sm64coopdx', 'sav'), 'level-editor.sav', 2) : null);
           if (found && Date.now() - found.mtimeMs < 5000) {
             try {
-              const m = /^live_pose=(.+)$/m.exec(fs.readFileSync(found.file, 'utf8'));
+              const raw = fs.readFileSync(found.file, 'utf8');
+              const tele = parseSm64Telemetry(raw);
+              if (tele) telemetries.sm64 = { ...tele, at: Date.now() };
+              const m = /^live_pose=(.+)$/m.exec(raw);
               if (m) {
                 const nums = m[1].trim().split(/\s+/).map(Number);
                 if (nums.length >= 6 && nums.every(Number.isFinite)) {
@@ -394,6 +405,8 @@ function createLiveBridge(config) {
         await new Promise(r => setTimeout(r, 20));
         return sendBox(5, parts[4], parts[5], parts[6]);
       }
+      if (parts[0] === 'evalinp' && parts.length >= 4) return sendBox(6, parts[1], parts[2], parts[3]);
+      if (parts[0] === 'evalreset') return sendBox(7, 0, 0, 0);
       return { ok: false, note: `Unknown sm64 live command "${parts[0]}".` };
     }
     if (game === 'sunshine' && parts[0] === 'tp' && parts.length >= 4) {
@@ -444,7 +457,17 @@ function createLiveBridge(config) {
     return { ok: false, note: `Live command "${parts[0]}" is not supported for ${game}.` };
   }
 
-  return { attachStream, sendCommand, close() { if (pollTimer) clearInterval(pollTimer); mem.close(); gdb.close(); try { liveUdp?.close(); } catch (_) {} } };
+  return {
+    attachStream,
+    sendCommand,
+    sendEvalCommand: sendCommand,
+    getState: game => states[game] || null,
+    getTelemetry: game => {
+      const t = telemetries[game];
+      return t && Date.now() - t.at < 5000 ? t : null;
+    },
+    close() { if (pollTimer) clearInterval(pollTimer); mem.close(); gdb.close(); try { liveUdp?.close(); } catch (_) {} },
+  };
 }
 
 module.exports = { createLiveBridge, findCoffRva, gdbPacket };

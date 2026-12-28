@@ -43,6 +43,12 @@ level, the editor shows its reason.
 - **RL Batch & Curriculum Generator (`batch.js`)**:
   - Generates deterministic seeded variants (`--kind=random`) or progressive difficulty curricula (`--kind=curriculum`) with `manifest.json` metadata via UI (**Modes and randomizer > Batch / RL Curriculum…**) or CLI:
     `node batch.js LEVEL.json OUT_DIR --kind=curriculum --count=10 --mode=platforms,spins --from=1.0 --to=2.5`
+- **Sim-to-Real Validation Bridge (`eval-bridge.js`, `orbit-rl-lab/tools/mle_eval.py`)**:
+  - Read-only telemetry endpoints (`GET /api/eval/state?game=...`, `POST /api/eval/mode`, `POST /api/eval/action`, `POST /api/eval/reset`).
+  - While eval mode is active, memory-writing commands (`tp`, `lives`, `pace`, `sm64phys`, `dsphys`, `moveobj`) return HTTP `403`.
+  - **Galaxy (Nebula)**: full `T` telemetry (position, velocity, gravity, rotation, grounded, lives, coins, dead, star demo, camera basis) + `luma_input.h` `input.inject` virtual controller + deterministic stage reset. (`health` is honestly `null` because `smg_game.dll` does not export `getPlayerHealth`.)
+  - **SM64 (`sm64coopdx`)**: full `T` telemetry (including `health` and `gLakituState` camera) + virtual controller via `HOOK_BEFORE_MARIO_UPDATE` + `warp_to_level` reset.
+  - **SM64 DS (`melonDS`) & Sunshine (`sms.exe`)**: read-only partial position telemetry (`capabilities.inputInject: false`).
 
 ## Challenge modes and reproducible randomizer
 

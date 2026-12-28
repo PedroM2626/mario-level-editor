@@ -2,6 +2,7 @@
 // Serves the editor to this computer only. See README.md for the folders it reads.
 const http = require('http'), fs = require('fs'), path = require('path');
 const { createLiveBridge } = require('./live');
+const { createEvalBridge } = require('./eval-bridge');
 const { encode } = require('./public/wire.js');
 const { page, editorScript } = require('./page');
 const { Galaxy, modId } = require('./galaxy');
@@ -194,7 +195,7 @@ function createApp(config) {
       fs.writeFileSync(path.join(dir, name), data);
       return { file: path.join(dir, name), message: `Exported ${path.join(dir, name)}` };
     },
-    async play(g, input, scenario, character) {
+    async play(g, input, scenario, character, evalMode = false) {
       const prefs = loadPrefs();
       if (g === 'sunshine') {
         const level = lib(g).playable(worked(g, input));
@@ -220,7 +221,7 @@ function createApp(config) {
       }
       const project = worked(g, input), galaxy = lib(g);
       if (!galaxy.isGalaxy(project.base)) throw new Error('A zone is part of a galaxy: open the galaxy it is in to play it.');
-      const started = await play({ id: modId(project.name), install: config.nebulaInstall, pak: config.nebulaPak, importer: path.join(config.home, 'importer.exe'), library: config.library, root: path.join(config.home, 'play'), build: folder => galaxy.buildMod(project, folder, { code, play: { stage: project.base, scenario: Number.isInteger(scenario) && scenario > 0 ? scenario : 1, character } }) });
+      const started = await play({ id: modId(project.name), install: config.nebulaInstall, pak: config.nebulaPak, importer: path.join(config.home, 'importer.exe'), library: config.library, root: path.join(config.home, 'play'), build: folder => galaxy.buildMod(project, folder, { code, evalMode: Boolean(evalMode), play: { stage: project.base, scenario: Number.isInteger(scenario) && scenario > 0 ? scenario : 1, character } }) });
       return { ...started, message: started.message + leftOut(started.left) };
     },
   };
@@ -236,6 +237,7 @@ function createApp(config) {
   }
 
   const live = createLiveBridge(config);
+  const evalBridge = createEvalBridge(live);
 
   const server = http.createServer(async (request, response) => {
     const send = (status, type, body) => { response.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
@@ -245,11 +247,29 @@ function createApp(config) {
       if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(request.headers.host || '')) return send(403, 'text/plain', 'Only on this computer.');
       const parsed = new URL(request.url, 'http://localhost'), url = decodeURIComponent(parsed.pathname);
       if (request.method === 'GET' && url === '/api/live/stream') return live.attachStream(request, response, parsed.searchParams.get('game') || '');
+      if (request.method === 'GET' && url === '/api/eval/state') {
+        const g = parsed.searchParams.get('game') || 'galaxy';
+        const state = evalBridge.getState(g);
+        return send(200, 'application/json', JSON.stringify(state || { ok: false, game: g, note: 'No live telemetry yet.', capabilities: evalBridge.capabilities(g) }));
+      }
+      if (request.method === 'POST' && url.startsWith('/api/eval/')) {
+        if (request.headers['x-level-editor'] !== '1') return send(403, 'text/plain', 'Only from the editor.');
+        const chunks = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        if (url === '/api/eval/mode') return send(200, 'application/json', JSON.stringify(await evalBridge.setMode(body.active, body.game || '')));
+        if (url === '/api/eval/action') return send(200, 'application/json', JSON.stringify(await evalBridge.sendAction(body.game || 'galaxy', body.action ?? body.keys ?? [])));
+        if (url === '/api/eval/reset') return send(200, 'application/json', JSON.stringify(await evalBridge.resetStage(body.game || 'galaxy', body)));
+        return send(404, 'application/json', JSON.stringify({ ok: false, note: 'Unknown eval endpoint.' }));
+      }
       if (request.method === 'POST' && url === '/api/live/cmd') {
         if (request.headers['x-level-editor'] !== '1') return send(403, 'text/plain', 'Only from the editor.');
         const chunks = [];
         for await (const chunk of request) chunks.push(chunk);
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        if (evalBridge.isEvalActive() && evalBridge.isCheatCommand(body.cmd)) {
+          return send(403, 'application/json', JSON.stringify({ ok: false, note: 'Blocked during pure read-only eval mode.' }));
+        }
         return send(200, 'application/json', JSON.stringify(await live.sendCommand(body.game || '', body.cmd)));
       }
       if (request.method === 'POST' && url.startsWith('/api/')) {
