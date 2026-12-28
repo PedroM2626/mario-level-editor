@@ -125,6 +125,157 @@ static uintptr_t scan_memory(const unsigned char* pat, size_t pat_len) {
     return found;
 }
 
+static void put_u32(unsigned char* p, uint32_t v) {
+    p[0] = (unsigned char)(v & 0xff);
+    p[1] = (unsigned char)((v >> 8) & 0xff);
+    p[2] = (unsigned char)((v >> 16) & 0xff);
+    p[3] = (unsigned char)((v >> 24) & 0xff);
+}
+
+/* Injects reversible runtime x86 hooks into walk_window.exe v1.3.9 for gravity, groundPace, and enemyPace.
+   Never modifies walk_window.exe on disk; verifies exact target prologues before patching. */
+static void do_tango_hook(int32_t grav_q8, int32_t ground_q8, int32_t enemy_q8, const char* kinds_hex) {
+    const uintptr_t RVA_GRAV = 0x90ff70;
+    const uintptr_t RVA_EXEC = 0x893230;
+    unsigned char orig_grav[69], orig_exec[5];
+    SIZE_T got = 0;
+    if (!ReadProcessMemory(cached_proc, (LPCVOID)(cached_base + RVA_GRAV), orig_grav, sizeof(orig_grav), &got) || got != sizeof(orig_grav)) { puts("ERR read_grav"); return; }
+    if (!ReadProcessMemory(cached_proc, (LPCVOID)(cached_base + RVA_EXEC), orig_exec, sizeof(orig_exec), &got) || got != sizeof(orig_exec)) { puts("ERR read_exec"); return; }
+    /* Verify v1.3.9 prologues: ScaleGravityByCharFactor (55 8b ec 80 b9 03 07 00 00) and executePack (a1 f8 9b e2 11). */
+    const unsigned char want_grav[9] = { 0x55, 0x8b, 0xec, 0x80, 0xb9, 0x03, 0x07, 0x00, 0x00 };
+    const unsigned char want_exec[5] = { 0xa1, 0xf8, 0x9b, 0xe2, 0x11 };
+    if (memcmp(orig_grav, want_grav, sizeof(want_grav)) != 0 || memcmp(orig_exec, want_exec, sizeof(want_exec)) != 0) {
+        puts("ERR version_mismatch");
+        return;
+    }
+
+    LPVOID remote_ptr = VirtualAllocEx(cached_proc, NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!remote_ptr) { puts("ERR alloc"); return; }
+    uint32_t remote = (uint32_t)(uintptr_t)remote_ptr;
+
+    unsigned char page[4096];
+    memset(page, 0x90, sizeof(page));
+    /* Data area at +0x000 */
+    put_u32(page + 0x000, (uint32_t)grav_q8);
+    put_u32(page + 0x004, (uint32_t)ground_q8);
+    put_u32(page + 0x008, (uint32_t)enemy_q8);
+    put_u32(page + 0x00c, 0); /* frame counter */
+    put_u32(page + 0x010, 0); /* re-entrancy guard */
+    memset(page + 0x020, 0, 328);
+    parse_hex(kinds_hex, page + 0x020, 328);
+
+    /* 1. Gravity trampoline at +0x200: copy 69-byte function, redirect its 3 returns to epilogue at +0x250. */
+    memcpy(page + 0x200, orig_grav, sizeof(orig_grav));
+    const size_t ret_offs[3] = { 0x12, 0x30, 0x41 };
+    for (int i = 0; i < 3; i++) {
+        size_t at = 0x200 + ret_offs[i];
+        page[at] = 0xeb; /* jmp rel8 to 0x250 */
+        page[at + 1] = (unsigned char)(0x250 - (at + 2));
+        page[at + 2] = 0x90;
+        page[at + 3] = 0x90;
+    }
+    /* Epilogue at +0x250: imul eax, [remote+0x000]; sar eax, 8; pop ebp; ret 4 */
+    unsigned char* ep = page + 0x250;
+    ep[0] = 0x0f; ep[1] = 0xaf; ep[2] = 0x05; put_u32(ep + 3, remote + 0x000);
+    ep[7] = 0xc1; ep[8] = 0xf8; ep[9] = 0x08;
+    ep[10] = 0x5d;
+    ep[11] = 0xc2; ep[12] = 0x04; ep[13] = 0x00;
+
+    /* 2. executePack original trampoline at +0x300: orig 5 bytes + jmp (base + RVA_EXEC + 5) */
+    memcpy(page + 0x300, orig_exec, 5);
+    page[0x305] = 0xe9;
+    put_u32(page + 0x306, (uint32_t)((cached_base + RVA_EXEC + 5) - (remote + 0x30a)));
+
+    /* 3. executePack pace hook at +0x320 (__thiscall: ecx = fBase_c*) */
+    unsigned char* c = page + 0x320;
+    size_t k = 0;
+    /* cmp dword ptr [remote+0x010], 0; jne to_orig */
+    c[k++] = 0x83; c[k++] = 0x3d; put_u32(c + k, remote + 0x010); k += 4; c[k++] = 0x00;
+    c[k++] = 0x0f; c[k++] = 0x85; size_t j_orig1 = k; k += 4;
+    /* movzx eax, word ptr [ecx+0x0c] */
+    c[k++] = 0x0f; c[k++] = 0xb7; c[k++] = 0x41; c[k++] = 0x0c;
+    /* cmp eax, 0xbf; jne not_player; inc dword ptr [remote+0x00c]; jmp to_orig */
+    c[k++] = 0x3d; put_u32(c + k, 0xbf); k += 4;
+    c[k++] = 0x75; c[k++] = 11; /* skip inc (6) + jmp rel32 (5) */
+    c[k++] = 0xff; c[k++] = 0x05; put_u32(c + k, remote + 0x00c); k += 4;
+    c[k++] = 0xe9; size_t j_orig2 = k; k += 4;
+    /* not_player: cmp eax, 327; ja to_orig */
+    c[k++] = 0x3d; put_u32(c + k, 327); k += 4;
+    c[k++] = 0x0f; c[k++] = 0x87; size_t j_orig3 = k; k += 4;
+    /* movzx edx, byte ptr [eax + remote + 0x020]; test edx, edx; je to_orig */
+    c[k++] = 0x0f; c[k++] = 0xb6; c[k++] = 0x90; put_u32(c + k, remote + 0x020); k += 4;
+    c[k++] = 0x85; c[k++] = 0xd2;
+    c[k++] = 0x0f; c[k++] = 0x84; size_t j_orig4 = k; k += 4;
+    /* mov eax, [remote + edx*4]  (edx=1 -> +0x004 ground_q8, edx=2 -> +0x008 enemy_q8) */
+    c[k++] = 0x8b; c[k++] = 0x04; c[k++] = 0x95; put_u32(c + k, remote); k += 4;
+    /* cmp eax, 256; je to_orig */
+    c[k++] = 0x3d; put_u32(c + k, 256); k += 4;
+    c[k++] = 0x0f; c[k++] = 0x84; size_t j_orig5 = k; k += 4;
+    /* Compute steps: n = ((frame * rate) >> 8) - (((frame - 1) * rate) >> 8) */
+    /* push ebx; push esi; push edi; mov esi, ecx; mov ebx, eax (rate) */
+    c[k++] = 0x53; c[k++] = 0x56; c[k++] = 0x57;
+    c[k++] = 0x8b; c[k++] = 0xf1; /* mov esi, ecx */
+    c[k++] = 0x8b; c[k++] = 0xd8; /* mov ebx, eax */
+    /* mov edx, [remote+0x00c] (frame); mov eax, edx; imul eax, ebx; shr eax, 8; mov edi, eax */
+    c[k++] = 0x8b; c[k++] = 0x15; put_u32(c + k, remote + 0x00c); k += 4;
+    c[k++] = 0x8b; c[k++] = 0xc2;
+    c[k++] = 0x0f; c[k++] = 0xaf; c[k++] = 0xc3;
+    c[k++] = 0xc1; c[k++] = 0xe8; c[k++] = 0x08;
+    c[k++] = 0x8b; c[k++] = 0xf8; /* mov edi, eax */
+    /* dec edx; imul edx, ebx; shr edx, 8; sub edi, edx */
+    c[k++] = 0x4a;
+    c[k++] = 0x0f; c[k++] = 0xaf; c[k++] = 0xd3;
+    c[k++] = 0xc1; c[k++] = 0xea; c[k++] = 0x08;
+    c[k++] = 0x2b; c[k++] = 0xfa; /* sub edi, edx (edi = steps) */
+    /* cmp edi, 0; jg do_loop; mov eax, 1; pop edi; pop esi; pop ebx; ret */
+    c[k++] = 0x83; c[k++] = 0xff; c[k++] = 0x00;
+    c[k++] = 0x7f; c[k++] = 9;
+    c[k++] = 0xb8; put_u32(c + k, 1); k += 4;
+    c[k++] = 0x5f; c[k++] = 0x5e; c[k++] = 0x5b; c[k++] = 0xc3;
+    /* do_loop: mov dword ptr [remote+0x010], 1 */
+    c[k++] = 0xc7; c[k++] = 0x05; put_u32(c + k, remote + 0x010); k += 4; put_u32(c + k, 1); k += 4;
+    /* loop_head: mov ecx, esi; call orig_exec (remote+0x300); dec edi; jnz loop_head */
+    size_t loop_head = k;
+    c[k++] = 0x8b; c[k++] = 0xce;
+    c[k++] = 0xe8; put_u32(c + k, (uint32_t)((remote + 0x300) - (remote + 0x320 + k + 4))); k += 4;
+    c[k++] = 0x4f;
+    c[k++] = 0x75; c[k++] = (unsigned char)(loop_head - (k + 1));
+    /* mov dword ptr [remote+0x010], 0; pop edi; pop esi; pop ebx; ret */
+    c[k++] = 0xc7; c[k++] = 0x05; put_u32(c + k, remote + 0x010); k += 4; put_u32(c + k, 0); k += 4;
+    c[k++] = 0x5f; c[k++] = 0x5e; c[k++] = 0x5b; c[k++] = 0xc3;
+
+    /* Patch all jumps to orig_exec (remote + 0x300) */
+    size_t j_list[5] = { j_orig1, j_orig2, j_orig3, j_orig4, j_orig5 };
+    for (int i = 0; i < 5; i++) {
+        put_u32(c + j_list[i], (uint32_t)((remote + 0x300) - (remote + 0x320 + j_list[i] + 4)));
+    }
+
+    if (!WriteProcessMemory(cached_proc, remote_ptr, page, sizeof(page), &got) || got != sizeof(page)) { puts("ERR write_page"); return; }
+
+    /* Install 5-byte JMPs into walk_window.exe .text (in-memory only). */
+    DWORD oldProt = 0;
+    if (grav_q8 != 256) {
+        unsigned char jmp[5];
+        jmp[0] = 0xe9;
+        put_u32(jmp + 1, (uint32_t)((remote + 0x200) - (cached_base + RVA_GRAV + 5)));
+        if (VirtualProtectEx(cached_proc, (LPVOID)(cached_base + RVA_GRAV), 5, PAGE_EXECUTE_READWRITE, &oldProt)) {
+            WriteProcessMemory(cached_proc, (LPVOID)(cached_base + RVA_GRAV), jmp, 5, &got);
+            VirtualProtectEx(cached_proc, (LPVOID)(cached_base + RVA_GRAV), 5, oldProt, &oldProt);
+        }
+    }
+    if (ground_q8 != 256 || enemy_q8 != 256) {
+        unsigned char jmp[5];
+        jmp[0] = 0xe9;
+        put_u32(jmp + 1, (uint32_t)((remote + 0x320) - (cached_base + RVA_EXEC + 5)));
+        if (VirtualProtectEx(cached_proc, (LPVOID)(cached_base + RVA_EXEC), 5, PAGE_EXECUTE_READWRITE, &oldProt)) {
+            WriteProcessMemory(cached_proc, (LPVOID)(cached_base + RVA_EXEC), jmp, 5, &got);
+            VirtualProtectEx(cached_proc, (LPVOID)(cached_base + RVA_EXEC), 5, oldProt, &oldProt);
+        }
+    }
+    FlushInstructionCache(cached_proc, NULL, 0);
+    printf("OK %x\n", remote);
+}
+
 int main(void) {
     char line[1024];
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -137,7 +288,12 @@ int main(void) {
         if (n < 3) { puts("ERR args"); continue; }
         if (!ensure_attached(exe)) { puts("ERR not_running"); continue; }
 
-        if (strcmp(cmd, "scan") == 0) {
+        if (strcmp(cmd, "tangohook") == 0 && n >= 5) {
+            /* tangohook walk_window.exe <gravQ8> <groundQ8> <enemyQ8> <kindsHex> */
+            char d[700] = "";
+            sscanf_s(line, "%*s %*s %*s %*s %*s %699s", d, (unsigned)sizeof(d));
+            do_tango_hook((int32_t)strtol(a, NULL, 10), (int32_t)strtol(b, NULL, 10), (int32_t)strtol(c, NULL, 10), d);
+        } else if (strcmp(cmd, "scan") == 0) {
             unsigned char pat[64];
             size_t len = parse_hex(a, pat, sizeof(pat));
             uintptr_t hit = scan_memory(pat, len);

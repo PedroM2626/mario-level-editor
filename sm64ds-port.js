@@ -142,24 +142,12 @@ function buildLvlm(ds, project) {
 
 const CHARACTERS = ['Mario', 'Luigi', 'Wario', 'Yoshi'];
 
-// Patch player jump/run/strength tables directly in walk_window.exe RAM via live_mem.exe.
-function applyRamPhysics(liveMem, physics) {
-  if (!liveMem || !fs.existsSync(liveMem) || !physics || !Object.keys(physics).length) return { applied: 0, unsupported: [] };
+// Patch player jump/run/strength tables and inject runtime x86 hooks (gravity, groundPace, enemyPace) in walk_window.exe RAM.
+function applyRamPhysics(liveMem, ds, physics) {
+  if (!liveMem || !fs.existsSync(liveMem) || !physics || !Object.keys(physics).length) return { applied: 0, hooked: false };
   const cmds = [];
-  let applied = 0;
-  const unsupported = [];
 
-  // 1. Jump combo words: [42*4096, 52*4096, 69*4096]
-  if (physics.jump || physics.doubleJump || physics.tripleJump) {
-    cmds.push('scan walk_window.exe 00a002000040030000500400');
-    const b = Buffer.alloc(12);
-    b.writeInt32LE(Math.round((physics.jump?.[0] ?? 42) * 4096), 0);
-    b.writeInt32LE(Math.round((physics.doubleJump?.[0] ?? 52) * 4096), 4);
-    b.writeInt32LE(Math.round((physics.tripleJump?.[0] ?? 69) * 4096), 8);
-    cmds.push(`swrite walk_window.exe 0 ${b.toString('hex')}`);
-    applied++;
-  }
-  // 2. Run speed halfwords (LEGS): [0x0e66, 0x0ccc, 0x0c00, 0x0ccc] (factor of 40)
+  // 1. Run speed halfwords (LEGS): [0x0e66, 0x0ccc, 0x0c00, 0x0ccc] (factor of 40)
   const runKeys = ['runMario', 'runLuigi', 'runWario', 'runYoshi'];
   if (runKeys.some(k => physics[k])) {
     const def = [0x0e66, 0x0ccc, 0x0c00, 0x0ccc];
@@ -167,9 +155,8 @@ function applyRamPhysics(liveMem, physics) {
     const b = Buffer.alloc(8);
     runKeys.forEach((k, i) => b.writeUInt16LE(physics[k]?.[0] !== undefined ? Math.max(1, Math.min(65535, Math.round(physics[k][0] / 40 * 4096))) : def[i], i * 2));
     cmds.push(`swrite walk_window.exe 0 ${b.toString('hex')}`);
-    applied++;
   }
-  // 3. Jump strength halfwords (STRENGTH): [0x1000, 0x1000, 0x0d1e, 0x0e66]
+  // 2. Jump strength halfwords (STRENGTH): [0x1000, 0x1000, 0x0d1e, 0x0e66]
   const strKeys = ['strengthMario', 'strengthLuigi', 'strengthWario', 'strengthYoshi'];
   if (strKeys.some(k => physics[k])) {
     const def = [0x1000, 0x1000, 0x0d1e, 0x0e66];
@@ -177,14 +164,21 @@ function applyRamPhysics(liveMem, physics) {
     const b = Buffer.alloc(8);
     strKeys.forEach((k, i) => b.writeUInt16LE(physics[k]?.[0] !== undefined ? Math.max(1, Math.min(65535, Math.round(physics[k][0] * 4096))) : def[i], i * 2));
     cmds.push(`swrite walk_window.exe 0 ${b.toString('hex')}`);
-    applied++;
   }
-  for (const k of ['groundPace', 'enemyPace', 'gravity']) if (physics[k]?.[0] !== undefined && physics[k][0] !== 1) unsupported.push(k);
-  if (!cmds.length) return { applied: 0, unsupported };
+  // 3. Runtime x86 hooks for gravity, groundPace (moving platforms), and enemyPace (enemies)
+  const grav = physics.gravity?.[0] ?? 1, ground = physics.groundPace?.[0] ?? 1, enemy = physics.enemyPace?.[0] ?? 1;
+  const wantsHook = grav !== 1 || ground !== 1 || enemy !== 1;
+  if (wantsHook && ds?.kinds) {
+    const kindsHex = Buffer.from(ds.kinds()).toString('hex');
+    cmds.push(`tangohook walk_window.exe ${Math.round(grav * 256)} ${Math.round(ground * 256)} ${Math.round(enemy * 256)} ${kindsHex}`);
+  }
+  if (!cmds.length) return { applied: 0, hooked: false };
   cmds.push('quit');
   const res = spawnSync(liveMem, [], { input: `${cmds.join('\n')}\n`, encoding: 'utf8', timeout: 3000, windowsHide: true });
-  const okCount = (res.stdout || '').split(/\r?\n/).filter(l => l.trim() === 'OK').length;
-  return { applied: okCount, unsupported };
+  const lines = (res.stdout || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const okWrites = lines.filter(l => l === 'OK').length;
+  const hooked = wantsHook && lines.some(l => /^OK [0-9a-f]+$/i.test(l) && lines.indexOf(l) === lines.length - 1);
+  return { applied: okWrites, hooked };
 }
 
 async function playNative({ program, liveMem = '', ds, project, star = 1, character = 'Mario', volume = 100 }) {
@@ -218,8 +212,9 @@ async function playNative({ program, liveMem = '', ds, project, star = 1, charac
     SM64DS_SKIP_MENU: '1',
     SM64DS_SKIP_INTRO: '1',
     SM64DS_SMOOTH_MOTION: '1',
-    SM64DS_FRAME_RATE: '120',
-    SM64DS_VSYNC: '1',
+    SM64DS_SCENE_INTERP: '1',
+    SM64DS_FRAME_RATE: '60',
+    SM64DS_VSYNC: '0',
     SM64DS_SMOOTH_MODELS: '1',
     SM64DS_HD_TEXTURES: '1',
     SM64DS_TEXTURE_FILTER: '1',
@@ -235,12 +230,12 @@ async function playNative({ program, liveMem = '', ds, project, star = 1, charac
     ...(project.unlockCaps ? { SM64DS_CAPS_SEED: '0x20000' } : {}),
   };
   const pid = await start(program, [], { name: 'walk_window.exe', setting: 'sm64dsPort', cwd: assetRoot, env, wait: 2200 });
-  const phys = applyRamPhysics(liveMem, project.physics);
+  const phys = applyRamPhysics(liveMem, ds, project.physics);
   const notes = [];
   if (sections) notes.push(`${sections} LVLM section${sections === 1 ? '' : 's'}`);
-  if (phys.applied) notes.push(`${phys.applied} speed/jump table${phys.applied === 1 ? '' : 's'} patched in RAM`);
-  const warn = phys.unsupported.length ? ` (Note: ${phys.unsupported.join('/')} require melonDS)` : '';
-  return { pid, message: `SM64 DS Native PC Port (Tango HD 120 FPS) opened${notes.length ? `: ${notes.join(', ')}` : ''}.${warn}` };
+  if (phys.applied) notes.push(`${phys.applied} speed/jump table${phys.applied === 1 ? '' : 's'}`);
+  if (phys.hooked) notes.push('gravity/platform/enemy pace hooked in RAM');
+  return { pid, message: `SM64 DS Native PC Port (Tango HD) opened${notes.length ? `: ${notes.join(', ')}` : ''}.` };
 }
 
 module.exports = { playNative, buildLvlm };
