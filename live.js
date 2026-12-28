@@ -187,7 +187,7 @@ function createLiveBridge(config) {
   let sm64Scanned = false, sm64LastScan = 0, sm64CmdSeq = 1;
   const SM64_MAGIC = Buffer.alloc(12);
   SM64_MAGIC.writeFloatLE(13579.25, 0); SM64_MAGIC.writeFloatLE(-24680.5, 4); SM64_MAGIC.writeFloatLE(31415.75, 8);
-  const livePort = (config.port || 8765) + 1;
+  const livePort = config.livePort || (config.port && config.port !== 8770 ? config.port + 1 : 8766);
   const mem = createMemDaemon(path.join(config.home, 'live_mem.exe'));
   const gdb = createGdbClient(config.dsGdbPort || 3333);
 

@@ -521,3 +521,27 @@ test('page: editorScript patches launcher world-editor.js cleanly if present', t
   assert.ok(patched.includes('liveMoveObject'));
   assert.ok(patched.includes('moveNode(id, pos, rot)'));
 });
+
+// --- Orbit integration: playerPhysicsSummary + port default ---
+test('stage-data: playerPhysicsSummary computes gravity/jump/run ratios across games', () => {
+  const { playerPhysicsSummary } = require('../stage-data');
+  assert.deepStrictEqual(playerPhysicsSummary({}, 'sm64', { physics: {} }), {});
+  assert.deepStrictEqual(
+    playerPhysicsSummary({}, 'sm64', { physics: { gravity: { 0: 2 }, jump: { 0: 63 }, runSpeed: { 0: 48 } } }),
+    { gravityScale: 0.5, jumpScale: 1.5, runScale: 1.5 },
+  );
+  assert.deepStrictEqual(
+    playerPhysicsSummary({}, 'sm64ds', { physics: { gravity: { 0: 0.5 }, jump: { 0: 84 }, runMario: { 0: 18 } } }),
+    { gravityScale: 0.5, jumpScale: 2, runScale: 0.5 },
+  );
+  const gxLib = { facts: { physics: [{ name: 'mGravityJumping', values: [0.8] }, { name: 'mJumpHeight', values: [20] }, { name: 'mWalkSpeed', values: [10] }] } };
+  assert.deepStrictEqual(
+    playerPhysicsSummary(gxLib, 'galaxy', { physics: { mGravityJumping: { 0: 0.4 }, mJumpHeight: { 0: 30 }, mWalkSpeed: { 0: 15 } } }),
+    { gravityScale: 0.5, jumpScale: 1.5, runScale: 1.5 },
+  );
+});
+
+test('server: default port is 8770 to avoid conflict with orbit-rl-lab on 8765', () => {
+  const { settings } = require('../server');
+  assert.strictEqual(settings().port, 8770);
+});

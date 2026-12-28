@@ -833,6 +833,22 @@
     dialog.addEventListener('close', () => { search.hidden = false; }, { once: true });
   });
 
+  // --- Send to orbit-rl-lab ---
+  $('gx-orbit')?.addEventListener('click', async () => {
+    const btn = $('gx-orbit');
+    if (!editor()?.project?.base) return;
+    btn.disabled = true;
+    editor().flash('Saving and sending stage to orbit-rl-lab…');
+    try {
+      const res = await window.sms.ask('sendToOrbit', editor().project);
+      if (res.file) editor().project.file = res.file;
+      const extra = res.notes?.length ? ` (${res.notes.join(' · ')})` : '';
+      editor().flash(`Sent to Orbit: ${res.orbitLevel}${extra}`);
+    } catch (err) {
+      editor().flash(err.message || String(err), true);
+    } finally { btn.disabled = false; }
+  });
+
   // --- Pre-Play Validator dialog ---
   $('gx-validate')?.addEventListener('click', async () => {
     openDialog('Stage validator', 'Checking stage…');

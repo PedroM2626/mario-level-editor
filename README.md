@@ -6,7 +6,7 @@ the games other than Sunshine. For Galaxy it reads the original stages, and turn
 [Nebula](https://github.com/keepvaibin/nebula). No game file is changed, and a mod of a Galaxy 1 stage holds none.
 The other games are played as they are, in an emulator, from your own disc or cartridge. The buttons on top choose the game.
 
-Open it with `level-editor.bat`, or `node server.js` and http://127.0.0.1:8765.
+Open it with `level-editor.bat`, or `node server.js` and http://127.0.0.1:8770 (runs side-by-side with `orbit-rl-lab` on port `8765`).
 
 ## What can be changed in Galaxy
 

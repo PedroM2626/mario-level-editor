@@ -882,19 +882,47 @@ class Galaxy {
   // The level as the archives of its own game with the edits in them. A Galaxy 2 stage keeps Galaxy 2's form: what was
   // changed is carried back to the rows its converted tables were made of.
   stageData(project) {
-    const base = this.known(project.base), patches = this.patches(project), second = this.isSecond(base), files = new Map(), notes = [];
+    const base = this.known(project.base), patches = { ...this.patches(project) }, extraRails = this.newRailFiles(project), second = this.isSecond(base), files = new Map(), notes = [];
+    for (const [infoPath, addRows] of Object.entries(extraRails.pathAdds)) {
+      const sceneName = infoPath.split('/')[1].replace(/\.arc$/, ''), st = this.stage(sceneName);
+      const infoTbl = st.has('jmp/path/commonpathinfo') ? this.table(st.get('jmp/path/commonpathinfo')) : null;
+      const allowed = infoTbl?.columns?.length ? new Set(infoTbl.columns.map(c => c.name)) : null;
+      const filtered = addRows.map(r => Object.fromEntries(Object.entries(r).filter(([c]) => !allowed || allowed.has(c))));
+      if (!patches[infoPath]) patches[infoPath] = { patch: 1, key: this.keyOf(infoPath), add: filtered };
+      else patches[infoPath] = { ...patches[infoPath], add: [...(patches[infoPath].add || []), ...filtered] };
+    }
+    const extraByArchive = new Map();
+    for (const [gamePath, data] of extraRails.files) {
+      const [, archive, file] = /^StageData\/(.+?)\.arc\/(.+)$/.exec(gamePath) || [];
+      if (archive) {
+        if (!extraByArchive.has(archive)) extraByArchive.set(archive, new Map());
+        extraByArchive.get(archive).set(file, data);
+      }
+    }
     const byArchive = new Map();
     for (const [gamePath, patch] of Object.entries(patches)) {
       const [, archive, file] = /^StageData\/(.+?)\.arc\/(.+)$/.exec(gamePath) || [];
       if (archive) byArchive.set(archive, { ...byArchive.get(archive), [file]: patch }); else notes.push(`${gamePath} is not part of the stage: its changes are left out`);
     }
+    for (const archive of extraByArchive.keys()) if (!byArchive.has(archive)) byArchive.set(archive, {});
     for (const [archive, changes] of byArchive) {
       const scene = this.names.includes(archive) ? archive : archive.replace(/Scenario$/, ''), stars = scene !== archive;
-      if (this.isSecond(scene)) { const made = this.second.edited(scene, stars, changes, patched); notes.push(...made.notes); for (const [name, data] of made.files) files.set(`StageData/${name}.arc`, this.pack(data, scene)); continue; }
+      const extras = extraByArchive.get(archive);
+      if (this.isSecond(scene)) {
+        const made = this.second.edited(scene, stars, changes, patched);
+        notes.push(...made.notes);
+        for (const [name, data] of made.files) {
+          const merged = new Map(data);
+          if (extras && name === archive) for (const [f, bytes] of extras) merged.set(f, bytes);
+          files.set(`StageData/${name}.arc`, this.pack(merged, scene));
+        }
+        continue;
+      }
       const read = stars ? this.scenario(scene) : this.stage(scene);
-      files.set(`StageData/${archive}.arc`, this.pack(new Map([...read].map(([file, data]) => [file, changes[file] ? writeBcsv(patched(this.table(data), changes[file])) : data])), scene));
+      const merged = new Map([...read].map(([file, data]) => [file, changes[file] ? writeBcsv(patched(this.table(data), changes[file])) : data]));
+      if (extras) for (const [f, bytes] of extras) merged.set(f, bytes);
+      files.set(`StageData/${archive}.arc`, this.pack(merged, scene));
     }
-    if (Object.keys(project.physics || {}).length || Object.keys(project.physics2 || {}).length) notes.push('The players\' changed numbers are not part of a stage');
     return { files, stage: { galaxy: second ? base.slice(PREFIX.length) : base, game: second ? 2 : 1 }, notes };
   }
   pack(files, name) {

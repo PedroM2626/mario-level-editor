@@ -85,6 +85,7 @@ const GALAXY_TOOLS = `<button id="gx-settings" class="subtle" title="Stage skybo
 <button id="gx-live-tp" class="subtle" hidden title="Teleport Mario in the running game to the selected object">TP Mario</button>
 <button id="gx-prefabs" class="subtle" title="Save and reuse groups of objects across stages">Prefabs</button>
 <button id="gx-validate" class="subtle" title="Check this stage for broken switches, missing rails, gravity, or ROM limits">Validate</button>
+<button id="gx-orbit" class="subtle" title="Save this stage and import it directly into orbit-rl-lab (levels/edited/)">Send to Orbit</button>
 <button id="gx-challenge" class="subtle" title="Modes for the whole stage, and a randomizer with a seed">Modes and randomizer</button>
 <button id="gx-own-model" class="subtle gx-sm64" title="Import a .glb or .obj model with solid ground into this course">Add .glb/.obj</button>
 <label class="world-level-picker gx-who"><span>Play as</span><select id="gx-character" aria-label="Who plays"><option>Mario</option><option>Luigi</option><option>Wario</option><option>Yoshi</option></select></label>

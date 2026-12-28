@@ -15,8 +15,14 @@ function settings() {
   const home = LOCAL, file = path.join(home, 'settings.json');
   let saved = {};
   try { saved = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (error) { if (error.code !== 'ENOENT') throw new Error(`${file}: ${error.message}`); }
-  return { home, port: 8765, launcher: path.join(LOCAL, 'sms-launcher-src'), galaxyFiles: '', galaxy2Files: '', library: path.join(home, 'library'), sunshineDisc: '', sunshinePort: '', sunshinePortDisc: '', dolphin: '', dolphinFolder: path.join(process.env.APPDATA || home, 'Dolphin Emulator'), sm64Rom: '', sm64Source: '', mupen64plus: '', sm64coopdx: '', sm64dsRom: '', sm64dsPort: '', melonds: '', desmume: '', nebulaSource: path.join(LOCAL, 'nebula-release-src'),
+  return { home, port: 8770, orbitPath: '', launcher: path.join(LOCAL, 'sms-launcher-src'), galaxyFiles: '', galaxy2Files: '', library: path.join(home, 'library'), sunshineDisc: '', sunshinePort: '', sunshinePortDisc: '', dolphin: '', dolphinFolder: path.join(process.env.APPDATA || home, 'Dolphin Emulator'), sm64Rom: '', sm64Source: '', mupen64plus: '', sm64coopdx: '', sm64dsRom: '', sm64dsPort: '', melonds: '', desmume: '', nebulaSource: path.join(LOCAL, 'nebula-release-src'),
     nebulaInstall: path.join(LOCAL, 'nebula-portable/versions/2.0.0'), nebulaPak: path.join(LOCAL, 'nebula-portable/content/game.pak'), ...saved };
+}
+
+const { spawnSync } = require('child_process');
+function findOrbit(config) {
+  const candidates = [config.orbitPath, process.env.ORBIT_RL_LAB, 'D:\\3D-obstacles-env', path.resolve(__dirname, '..', 'orbit-rl-lab')].filter(Boolean);
+  return candidates.find(dir => fs.existsSync(path.join(dir, 'tools', 'edited_levels.py'))) || null;
 }
 
 const slug = name => String(name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'level';
@@ -127,6 +133,28 @@ function createApp(config) {
       const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
       const outDir = free(n => path.join(exports, `batch-${slug(project.name)}-${stamp}${n}`));
       return generateBatch({ input: project, outDir, ...opts, lib: lib(g), config, exportStageFiles: Boolean(opts.exportStageFiles) });
+    },
+    orbitStatus() {
+      const dir = findOrbit(config);
+      return { found: Boolean(dir), path: dir || '', url: 'http://127.0.0.1:8765' };
+    },
+    sendToOrbit(g, input) {
+      const orbitDir = findOrbit(config);
+      if (!orbitDir) throw new Error('orbit-rl-lab not found. Set orbitPath in .local/settings.json or ORBIT_RL_LAB.');
+      const saved = calls.save(g, input);
+      const rel = `${g}/${path.basename(saved.file)}`;
+      const venvPy = path.join(orbitDir, '.venv', 'Scripts', 'python.exe');
+      const py = fs.existsSync(venvPy) ? venvPy : 'python';
+      const run = spawnSync(py, [path.join(orbitDir, 'tools', 'edited_levels.py'), rel], {
+        cwd: orbitDir,
+        encoding: 'utf8',
+        env: { ...process.env, MARIO_LEVEL_EDITOR: __dirname },
+        timeout: 300000,
+      });
+      if (run.error) throw new Error(`Could not run Python for Orbit: ${run.error.message}`);
+      if (run.status !== 0) throw new Error((run.stderr || run.stdout || `edited_levels.py exited with ${run.status}`).trim());
+      const lines = (run.stdout || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      return { ok: true, file: saved.file, rel, orbitLevel: lines[0] || '', notes: lines.slice(1), orbitUrl: 'http://127.0.0.1:8765' };
     },
     prefs: g => ({ ...loadPrefs(), dsFps60: g === 'sm64ds' && config.sm64dsRom ? lib('sm64ds').word(lib('sm64ds').main, 0x2010bc8) !== 0xe590109c : null }),
     savePrefs: (_g, next) => savePrefs(next),
