@@ -164,13 +164,21 @@ int main(void) {
             SIZE_T got = 0;
             if (!WriteProcessMemory(cached_proc, (LPVOID)(cached_scan + off), buf, len, &got) || got != len) { puts("ERR write"); continue; }
             puts("OK");
-        } else if ((strcmp(cmd, "read") == 0 || strcmp(cmd, "write") == 0) && n >= 5) {
+        } else if ((strcmp(cmd, "read") == 0 || strcmp(cmd, "write") == 0 || strcmp(cmd, "read32") == 0 || strcmp(cmd, "write32") == 0) && n >= 5) {
+            int ptr32 = (strcmp(cmd, "read32") == 0 || strcmp(cmd, "write32") == 0);
+            int is_read = (strcmp(cmd, "read") == 0 || strcmp(cmd, "read32") == 0);
             uintptr_t rva = (uintptr_t)strtoull(a, NULL, 16);
             uintptr_t off = (uintptr_t)strtoull(b, NULL, 16);
             uintptr_t ptr = 0;
             SIZE_T got = 0;
-            if (!ReadProcessMemory(cached_proc, (LPCVOID)(cached_base + rva), &ptr, sizeof(ptr), &got) || !ptr) { puts("ERR null_ptr"); continue; }
-            if (strcmp(cmd, "read") == 0) {
+            if (ptr32) {
+                uint32_t p32 = 0;
+                if (!ReadProcessMemory(cached_proc, (LPCVOID)(cached_base + rva), &p32, 4, &got) || !p32) { puts("ERR null_ptr"); continue; }
+                ptr = (uintptr_t)p32;
+            } else {
+                if (!ReadProcessMemory(cached_proc, (LPCVOID)(cached_base + rva), &ptr, sizeof(ptr), &got) || !ptr) { puts("ERR null_ptr"); continue; }
+            }
+            if (is_read) {
                 size_t len = (size_t)strtoul(c, NULL, 10);
                 if (len == 0 || len > 256) { puts("ERR len"); continue; }
                 unsigned char buf[256];

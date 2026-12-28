@@ -162,8 +162,17 @@ function createApp(config) {
         return emulator.playCoop({ program: config.sm64coopdx, root: path.join(config.home, 'play-sm64coopdx'), lua, volume: prefs.sm64.volume, resolution: prefs.sm64.resolution });
       }
       if (g === 'sm64ds' && prefs.sm64ds.engine !== 'melonds' && config.sm64dsPort && fs.existsSync(config.sm64dsPort)) {
-        const sm64dsPort = require('./sm64ds-port');
-        return sm64dsPort.playNative({ program: config.sm64dsPort, root: path.join(config.home, 'play-sm64ds-native'), ds: lib(g), project: worked(g, input), star: scenario, volume: prefs.sm64ds.volume });
+        const proj = worked(g, input);
+        const hasRomOnly = Object.keys(proj.physics || {}).length > 0 || Object.keys(proj.tables || {}).length > 0;
+        if (!hasRomOnly) {
+          const sm64dsPort = require('./sm64ds-port');
+          return sm64dsPort.playNative({ program: config.sm64dsPort, root: path.join(config.home, 'play-sm64ds-native'), ds: lib(g), project: proj, star: scenario, character, volume: prefs.sm64ds.volume });
+        }
+        const program = config.melonds && fs.existsSync(config.melonds) ? config.melonds : config.desmume;
+        const rom = lib(g).build(proj, { play: { star: scenario, character } });
+        const opts = { volume: prefs.sm64ds.volume, overclock: prefs.sm64ds.overclock, renderer: prefs.sm64ds.renderer, scale: prefs.sm64ds.scale, betterPolygons: prefs.sm64ds.betterPolygons, screenFilter: prefs.sm64ds.screenFilter };
+        const started = await emulator.playDs({ program, root: path.join(config.home, 'play-sm64ds'), rom, ...opts });
+        return { ...started, message: `Modes/Physics active (e.g. Rush): opened in melonDS (60 FPS) because Tango PC Port does not support ARM9 physics/speed patches.` };
       }
       if (g === 'sm64' || g === 'sm64ds') {
         const program = g === 'sm64' ? config.mupen64plus : (config.melonds && fs.existsSync(config.melonds) ? config.melonds : config.desmume), rom = lib(g).build(worked(g, input), { play: { star: scenario, character } });

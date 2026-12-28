@@ -103,6 +103,16 @@ function createMemDaemon(exePath) {
       const res = await ask(`write ${exe} ${rva.toString(16)} ${off.toString(16)} ${data.toString('hex')}`);
       if (!res.startsWith('OK')) throw new Error(res || 'write failed');
     },
+    async read32(exe, rva, off, len) {
+      const res = await ask(`read32 ${exe} ${rva.toString(16)} ${off.toString(16)} ${len}`);
+      if (!res.startsWith('OK ')) return null;
+      const hex = res.slice(3).trim();
+      return hex.length === len * 2 ? Buffer.from(hex, 'hex') : null;
+    },
+    async write32(exe, rva, off, data) {
+      const res = await ask(`write32 ${exe} ${rva.toString(16)} ${off.toString(16)} ${data.toString('hex')}`);
+      if (!res.startsWith('OK')) throw new Error(res || 'write32 failed');
+    },
     async scan(exe, patternBuf) {
       const res = await ask(`scan ${exe} ${patternBuf.toString('hex')}`, 1500);
       if (!res.startsWith('OK ')) return null;
@@ -295,22 +305,35 @@ function createLiveBridge(config) {
           } catch (_) {}
         }
       }
-      // 4. SM64 DS (melonDS): persistent ARM9 GDB stub connection
+      // 4. SM64 DS: try Tango PC Port (walk_window.exe _gPlayers RVA 0x1eb5730) first, then melonDS ARM9 GDB stub
       if (wanted.has('sm64ds')) {
+        let gotPort = false;
         try {
-          const ptrHex = await gdb.query('m209a47c,4', 200);
-          if (ptrHex && ptrHex.length === 8) {
-            const ptr = Buffer.from(ptrHex, 'hex').readUInt32LE(0);
-            if (ptr >= 0x02000000 && ptr < 0x02400000) {
-              const posHex = await gdb.query(`m${(ptr + 0x60).toString(16)},c`, 200);
-              if (posHex && posHex.length === 24) {
-                const b = Buffer.from(posHex, 'hex');
-                const pos = [b.readInt32LE(0) / 4096, b.readInt32LE(4) / 4096, b.readInt32LE(8) / 4096];
-                if (pos.every(v => Number.isFinite(v) && Math.abs(v) < 1e6)) publish('sm64ds', { stage: 'ds', position: pos, rotation: [0, 0, 0], ptr });
-              }
+          const b = await mem.read32('walk_window.exe', 0x1eb5730, 0x60, 12);
+          if (b) {
+            const pos = [b.readInt32LE(0) / 4096, b.readInt32LE(4) / 4096, b.readInt32LE(8) / 4096];
+            if (pos.every(v => Number.isFinite(v) && Math.abs(v) < 1e6)) {
+              publish('sm64ds', { stage: 'ds-port', position: pos, rotation: [0, 0, 0], transport: 'tango' });
+              gotPort = true;
             }
           }
         } catch (_) {}
+        if (!gotPort) {
+          try {
+            const ptrHex = await gdb.query('m209a47c,4', 200);
+            if (ptrHex && ptrHex.length === 8) {
+              const ptr = Buffer.from(ptrHex, 'hex').readUInt32LE(0);
+              if (ptr >= 0x02000000 && ptr < 0x02400000) {
+                const posHex = await gdb.query(`m${(ptr + 0x60).toString(16)},c`, 200);
+                if (posHex && posHex.length === 24) {
+                  const b = Buffer.from(posHex, 'hex');
+                  const pos = [b.readInt32LE(0) / 4096, b.readInt32LE(4) / 4096, b.readInt32LE(8) / 4096];
+                  if (pos.every(v => Number.isFinite(v) && Math.abs(v) < 1e6)) publish('sm64ds', { stage: 'ds', position: pos, rotation: [0, 0, 0], ptr, transport: 'gdb' });
+                }
+              }
+            }
+          } catch (_) {}
+        }
       }
     } finally { polling = false; }
   }
@@ -377,12 +400,16 @@ function createLiveBridge(config) {
       return { ok: true, transport: 'mem' };
     }
     if (game === 'sm64ds' && parts[0] === 'tp' && parts.length >= 4) {
-      const ptr = states.sm64ds?.ptr;
-      if (!ptr) throw new Error('SM64 DS player pointer not connected via melonDS GDB stub.');
       const buf = Buffer.alloc(12);
       buf.writeInt32LE(Math.round(Number(parts[1]) * 4096), 0);
       buf.writeInt32LE(Math.round(Number(parts[2]) * 4096), 4);
       buf.writeInt32LE(Math.round(Number(parts[3]) * 4096), 8);
+      if (states.sm64ds?.transport === 'tango') {
+        await mem.write32('walk_window.exe', 0x1eb5730, 0x60, buf);
+        return { ok: true, transport: 'tango-mem' };
+      }
+      const ptr = states.sm64ds?.ptr;
+      if (!ptr) throw new Error('SM64 DS player pointer not connected.');
       await gdb.query(`M${(ptr + 0x60).toString(16)},c:${buf.toString('hex')}`, 400);
       return { ok: true, transport: 'gdb' };
     }

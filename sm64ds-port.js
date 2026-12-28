@@ -88,6 +88,26 @@ function buildLvlm(ds, project) {
     if (g.dirty && g.entries.length <= 255) sections.push(g);
   }
 
+  // Player start / entrance edit (type 1, scope 255, star 0: 16 bytes per entrance record).
+  const startEdit = edits[`${name}|start|0`]?.transform;
+  if (startEdit && stage.records && stage.module?.data) {
+    const entrances = stage.records.filter(r => r.kind === 1);
+    if (entrances.length) {
+      const d = stage.module.data;
+      const entries = entrances.map((r, i) => {
+        const rec = Buffer.from(d.subarray(r.at, r.at + 16));
+        if (i === 0) {
+          rec.writeInt16LE(s16(startEdit.position[0]), 2);
+          rec.writeInt16LE(s16(startEdit.position[1]), 4);
+          rec.writeInt16LE(s16(startEdit.position[2]), 6);
+          rec.writeInt16LE(binary(startEdit.rotation[1] || 0), 10);
+        }
+        return rec;
+      });
+      sections.push({ scope: 255, type: 1, star: 0, entries });
+    }
+  }
+
   // Stage skybox property (type 240, scope 255, star 0; entry = [field=0, skyId, padLo=0, padHi=0]).
   if (project.sky !== undefined && project.sky !== '') {
     const sky = Number(project.sky);
@@ -120,7 +140,9 @@ function buildLvlm(ds, project) {
   return { data: Buffer.concat(chunks), sections: sections.length, stageNumber: stage.number };
 }
 
-async function playNative({ program, ds, project, star = 1, volume = 100 }) {
+const CHARACTERS = ['Mario', 'Luigi', 'Wario', 'Yoshi'];
+
+async function playNative({ program, ds, project, star = 1, character = 'Mario', volume = 100 }) {
   const assetRoot = path.dirname(program);
   const srcRomdata = path.join(assetRoot, 'build', 'assets', 'romdata.bin');
   if (!fs.existsSync(srcRomdata)) {
@@ -141,6 +163,8 @@ async function playNative({ program, ds, project, star = 1, volume = 100 }) {
 
   const act = Number.isInteger(star) && star >= 1 && star <= 7 ? star : 1;
   const vol = Math.max(0, Math.min(100, Math.round(Number(volume) || 100)));
+  const charIdx = Math.max(0, CHARACTERS.indexOf(character));
+  const lives = Number.isInteger(project.lives) && project.lives >= 1 && project.lives <= 99 ? project.lives : 0;
   const env = {
     ...process.env,
     SM64DS_ASSET_ROOT: assetRoot,
@@ -148,7 +172,12 @@ async function playNative({ program, ds, project, star = 1, volume = 100 }) {
     SM64DS_STAR_FILTER: String(act),
     SM64DS_SKIP_MENU: '1',
     SM64DS_SKIP_INTRO: '1',
+    SM64DS_CHARS_FROM_START: '1',
+    SM64DS_CHARACTER: String(charIdx),
+    SM64DS_FORCE_CHAR: String(charIdx),
     SM64DS_VOLUME: String(vol),
+    ...(lives ? { SM64DS_LIVES_POKE: String(lives) } : {}),
+    ...(project.retry ? { SM64DS_KEEP_LIVES: '1' } : {}),
     ...(data ? { SM64DS_ROMHACK: 'level-editor' } : {}),
     ...(project.unlockCaps ? { SM64DS_CAPS_SEED: '0x20000' } : {}),
   };
