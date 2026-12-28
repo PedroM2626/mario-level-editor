@@ -571,9 +571,9 @@
           make('p', { className: 'helper', textContent: 'sm64coopdx runs natively at 60+ FPS via Lua mod (warp, start, moved/removed/added objects, cap switches, jump/gravity/run physics, lives & retry). Switch to Mupen64Plus for ROM-level edits, custom .glb/.obj models, or skybox/music/text patches.' })));
       } else if (activeTab === 'sm64ds') {
         const eng = make('select', {},
-          new Option('Native PC Port (Tango — HD, 60+ FPS, analog)', 'native'),
-          new Option('melonDS Emulator (full ROM edits, added objects & physics)', 'melonds'));
-        eng.value = state.sm64ds.engine || 'native';
+          new Option('melonDS Emulator (60 FPS, full ROM edits — recommended)', 'melonds'),
+          new Option('Native PC Port (Tango — experimental, 30 Hz)', 'native'));
+        eng.value = state.sm64ds.engine || 'melonds';
         eng.addEventListener('change', () => save(s => { s.sm64ds.engine = eng.value; }));
         const rend = make('select', {},
           new Option('Software Threaded (1x, guaranteed 60 FPS)', '0'),
