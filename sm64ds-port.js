@@ -3,7 +3,7 @@
 // using its official LVLM stage-mod format (mods/level-editor/stage/level_XX.lvlm + SM64DS_ROMHACK=level-editor).
 // Never modifies romdata.bin, so all 52 stages pass integrity checks and support moved, removed,
 // and ADDED objects (standard + simple), start position, skybox, and Red Switch unlock at 60+ FPS HD.
-const fs = require('fs'), path = require('path');
+const fs = require('fs'), path = require('path'), { spawnSync } = require('child_process');
 const { start } = require('./emulator');
 
 const s16 = v => Math.max(-32768, Math.min(32767, Math.round(v)));
@@ -142,7 +142,52 @@ function buildLvlm(ds, project) {
 
 const CHARACTERS = ['Mario', 'Luigi', 'Wario', 'Yoshi'];
 
-async function playNative({ program, ds, project, star = 1, character = 'Mario', volume = 100 }) {
+// Patch player jump/run/strength tables directly in walk_window.exe RAM via live_mem.exe.
+function applyRamPhysics(liveMem, physics) {
+  if (!liveMem || !fs.existsSync(liveMem) || !physics || !Object.keys(physics).length) return { applied: 0, unsupported: [] };
+  const cmds = [];
+  let applied = 0;
+  const unsupported = [];
+
+  // 1. Jump combo words: [42*4096, 52*4096, 69*4096]
+  if (physics.jump || physics.doubleJump || physics.tripleJump) {
+    cmds.push('scan walk_window.exe 00a002000040030000500400');
+    const b = Buffer.alloc(12);
+    b.writeInt32LE(Math.round((physics.jump?.[0] ?? 42) * 4096), 0);
+    b.writeInt32LE(Math.round((physics.doubleJump?.[0] ?? 52) * 4096), 4);
+    b.writeInt32LE(Math.round((physics.tripleJump?.[0] ?? 69) * 4096), 8);
+    cmds.push(`swrite walk_window.exe 0 ${b.toString('hex')}`);
+    applied++;
+  }
+  // 2. Run speed halfwords (LEGS): [0x0e66, 0x0ccc, 0x0c00, 0x0ccc] (factor of 40)
+  const runKeys = ['runMario', 'runLuigi', 'runWario', 'runYoshi'];
+  if (runKeys.some(k => physics[k])) {
+    const def = [0x0e66, 0x0ccc, 0x0c00, 0x0ccc];
+    cmds.push('scan walk_window.exe 660ecc0c000ccc0c');
+    const b = Buffer.alloc(8);
+    runKeys.forEach((k, i) => b.writeUInt16LE(physics[k]?.[0] !== undefined ? Math.max(1, Math.min(65535, Math.round(physics[k][0] / 40 * 4096))) : def[i], i * 2));
+    cmds.push(`swrite walk_window.exe 0 ${b.toString('hex')}`);
+    applied++;
+  }
+  // 3. Jump strength halfwords (STRENGTH): [0x1000, 0x1000, 0x0d1e, 0x0e66]
+  const strKeys = ['strengthMario', 'strengthLuigi', 'strengthWario', 'strengthYoshi'];
+  if (strKeys.some(k => physics[k])) {
+    const def = [0x1000, 0x1000, 0x0d1e, 0x0e66];
+    cmds.push('scan walk_window.exe 001000101e0d660e');
+    const b = Buffer.alloc(8);
+    strKeys.forEach((k, i) => b.writeUInt16LE(physics[k]?.[0] !== undefined ? Math.max(1, Math.min(65535, Math.round(physics[k][0] * 4096))) : def[i], i * 2));
+    cmds.push(`swrite walk_window.exe 0 ${b.toString('hex')}`);
+    applied++;
+  }
+  for (const k of ['groundPace', 'enemyPace', 'gravity']) if (physics[k]?.[0] !== undefined && physics[k][0] !== 1) unsupported.push(k);
+  if (!cmds.length) return { applied: 0, unsupported };
+  cmds.push('quit');
+  const res = spawnSync(liveMem, [], { input: `${cmds.join('\n')}\n`, encoding: 'utf8', timeout: 3000, windowsHide: true });
+  const okCount = (res.stdout || '').split(/\r?\n/).filter(l => l.trim() === 'OK').length;
+  return { applied: okCount, unsupported };
+}
+
+async function playNative({ program, liveMem = '', ds, project, star = 1, character = 'Mario', volume = 100 }) {
   const assetRoot = path.dirname(program);
   const srcRomdata = path.join(assetRoot, 'build', 'assets', 'romdata.bin');
   if (!fs.existsSync(srcRomdata)) {
@@ -183,8 +228,13 @@ async function playNative({ program, ds, project, star = 1, character = 'Mario',
     ...(data ? { SM64DS_ROMHACK: 'level-editor' } : {}),
     ...(project.unlockCaps ? { SM64DS_CAPS_SEED: '0x20000' } : {}),
   };
-  const pid = await start(program, [], { name: 'walk_window.exe', setting: 'sm64dsPort', cwd: assetRoot, env, wait: 2000 });
-  return { pid, message: `SM64 DS Native PC Port (Tango HD 60+ FPS) is opening your level${sections ? ` (${sections} LVLM section${sections === 1 ? '' : 's'} applied)` : ''}.` };
+  const pid = await start(program, [], { name: 'walk_window.exe', setting: 'sm64dsPort', cwd: assetRoot, env, wait: 2200 });
+  const phys = applyRamPhysics(liveMem, project.physics);
+  const notes = [];
+  if (sections) notes.push(`${sections} LVLM section${sections === 1 ? '' : 's'}`);
+  if (phys.applied) notes.push(`${phys.applied} speed/jump table${phys.applied === 1 ? '' : 's'} patched in RAM`);
+  const warn = phys.unsupported.length ? ` (Note: ${phys.unsupported.join('/')} require melonDS)` : '';
+  return { pid, message: `SM64 DS Native PC Port (Tango HD 120 FPS) opened${notes.length ? `: ${notes.join(', ')}` : ''}.${warn}` };
 }
 
 module.exports = { playNative, buildLvlm };
