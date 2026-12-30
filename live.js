@@ -7,6 +7,7 @@
 const dgram = require('dgram'), net = require('net'), fs = require('fs'), path = require('path');
 const { spawn } = require('child_process');
 const { parseGalaxyTelemetry, parseSm64Telemetry } = require('./eval-bridge');
+const { runningGame } = require('./sm64ds-port');
 
 // Parse COFF symbol table of a PE executable (e.g. sms.exe) to find a global variable's RVA.
 function findCoffRva(exePath, symbolName) {
@@ -65,9 +66,10 @@ function createMemDaemon(exePath) {
   function ensure() {
     if (proc && !proc.killed && proc.exitCode === null) return proc;
     if (!fs.existsSync(exePath)) return null;
-    proc = spawn(exePath, [], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    const mine = proc = spawn(exePath, [], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
     buf = '';
     proc.stdout.on('data', chunk => {
+      if (proc !== mine) return;
       buf += chunk.toString('utf8');
       let nl;
       while ((nl = buf.indexOf('\n')) >= 0) {
@@ -76,16 +78,24 @@ function createMemDaemon(exePath) {
         if (pending) { const p = pending; pending = null; p.resolve(line); }
       }
     });
-    proc.on('exit', () => { proc = null; failPending(new Error('live_mem exited')); });
-    proc.on('error', err => { proc = null; failPending(err); });
+    proc.on('exit', () => { if (proc !== mine) return; proc = null; failPending(new Error('live_mem exited')); });
+    proc.on('error', err => { if (proc !== mine) return; proc = null; failPending(err); });
     return proc;
   }
-  function ask(line, timeoutMs = 250) {
+  // One request at a time: polling and a command may ask together.
+  let last = Promise.resolve();
+  function ask(line, timeoutMs) {
+    const answer = last.then(() => askNow(line, timeoutMs));
+    last = answer.catch(() => {});
+    return answer;
+  }
+  function askNow(line, timeoutMs = 250) {
     return new Promise((resolve, reject) => {
       const p = ensure();
       if (!p) return reject(new Error('live_mem.exe not built'));
       if (pending) return reject(new Error('busy'));
-      const timer = setTimeout(() => { if (pending) { pending = null; reject(new Error('timeout')); } }, timeoutMs);
+      // a late answer must not be taken for the next question's: the helper is started anew
+      const timer = setTimeout(() => { if (pending) { pending = null; proc = null; p.kill(); reject(new Error('timeout')); } }, timeoutMs);
       pending = {
         resolve: v => { clearTimeout(timer); resolve(v); },
         reject: e => { clearTimeout(timer); reject(e); },
@@ -185,13 +195,29 @@ function createLiveBridge(config) {
   const states = { galaxy: null, sunshine: null, sm64: null, sm64ds: null };
   const telemetries = { galaxy: null, sunshine: null, sm64: null, sm64ds: null };
   const lastSig = { galaxy: '', sunshine: '', sm64: '', sm64ds: '' };
-  let liveUdp = null, galaxyDir = null, smsRva = null, pollTimer = null, polling = false, scanTick = 0;
-  let sm64Scanned = false, sm64LastScan = 0, sm64CmdSeq = 1;
+  let liveUdp = null, galaxyDir = null, smsRva = null, pollTimer = null, polling = null, scanTick = 0;
+  const watched = {}; // game: until when it is read for /api/eval, with no stream open
+  let udpPort = 0, udpAt = 0, sm64Save = null;
+  let sm64Scanned = false, sm64LastScan = 0, sm64Base = 0, sm64CmdSeq = 1;
   const SM64_MAGIC = Buffer.alloc(12);
   SM64_MAGIC.writeFloatLE(13579.25, 0); SM64_MAGIC.writeFloatLE(-24680.5, 4); SM64_MAGIC.writeFloatLE(31415.75, 8);
   const livePort = config.livePort || (config.port && config.port !== 8770 ? config.port + 1 : 8766);
   const mem = createMemDaemon(path.join(config.home, 'live_mem.exe'));
   const gdb = createGdbClient(config.dsGdbPort || 3333);
+
+  // The mailbox object holds its place more than once: first what is drawn, then, last, the game's own numbers
+  // (the ones the Lua code reads). sm64Base: how far those are from what the scan found.
+  async function findSm64Box() {
+    if (!await mem.scan('sm64coopdx.exe', SM64_MAGIC)) return false;
+    const parts = [];
+    for (let at = 0; at < 0x400; at += 128) {
+      const part = await mem.sread('sm64coopdx.exe', at, 128);
+      if (!part) break;
+      parts.push(part);
+    }
+    sm64Base = Math.max(0, Buffer.concat(parts).lastIndexOf(SM64_MAGIC));
+    return true;
+  }
 
   const publish = (game, state) => {
     const now = Date.now();
@@ -213,6 +239,7 @@ function createLiveBridge(config) {
       sock.on('error', () => { try { sock.close(); } catch (_) {} liveUdp = null; });
       sock.on('message', (msg, rinfo) => {
         const text = msg.toString('utf8');
+        if (/^[PT] /.test(text)) { udpPort = rinfo.port; udpAt = Date.now(); }
         const tele = parseGalaxyTelemetry(text);
         if (tele) telemetries.galaxy = { ...tele, port: rinfo.port, at: Date.now() };
         const m = /^P\s+(\S+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)/m.exec(text);
@@ -227,131 +254,127 @@ function createLiveBridge(config) {
     } catch (_) { liveUdp = null; }
   }
 
-  async function pollOnce() {
-    if (polling || !clients.size) return;
-    polling = true;
+  const wantedGames = () => new Set([...[...clients].map(c => c.game || 'galaxy'), ...Object.keys(watched).filter(game => watched[game] > Date.now())]);
+  const pollOnce = () => polling ||= poll().finally(() => { polling = null; });
+  async function poll() {
+    const wanted = wantedGames();
+    if (!wanted.size) return syncTimer();
     scanTick++;
-    try {
-      const wanted = new Set([...clients].map(c => c.game).filter(Boolean));
-      // 1. Galaxy: permission-free Luma `fs` service file (re-scan mod-data every 20 ticks to follow stage switches)
-      if (!wanted.size || wanted.has('galaxy')) {
-        let found = null;
-        if (!galaxyDir || (scanTick % 20) === 0 || !fs.existsSync(path.join(galaxyDir, 'live_pose.txt'))) {
-          found = findNewestFile(path.join(config.home, 'play', 'data', 'mod-data'), 'live_pose.txt', 2)
-            || findNewestFile(path.join(config.home, 'play', 'data'), 'live_pose.txt', 3);
-          if (found) galaxyDir = path.dirname(found.file);
-        }
-        const poseFile = galaxyDir ? path.join(galaxyDir, 'live_pose.txt') : null;
-        if (poseFile && fs.existsSync(poseFile)) {
-          try {
-            const st = fs.statSync(poseFile);
-            if (Date.now() - st.mtimeMs < 4000) {
-              const text = fs.readFileSync(poseFile, 'utf8');
-              const tele = parseGalaxyTelemetry(text);
-              if (tele) telemetries.galaxy = { ...tele, at: Date.now() };
-              const m = /^P\s+(\S+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)/m.exec(text);
-              if (m) {
-                const vals = m.slice(2).map(Number);
-                if (vals.every(Number.isFinite)) publish('galaxy', { stage: m[1], position: vals.slice(0, 3), rotation: vals.slice(3, 6) });
-              }
-            }
-          } catch (_) {}
-        }
+    // 1. Galaxy: permission-free Luma `fs` service file (re-scan mod-data every 20 ticks to follow stage switches)
+    if (wanted.has('galaxy')) {
+      let found = null;
+      if (!galaxyDir || (scanTick % 20) === 0 || !fs.existsSync(path.join(galaxyDir, 'live_pose.txt'))) {
+        found = findNewestFile(path.join(config.home, 'play', 'data', 'mod-data'), 'live_pose.txt', 2)
+          || findNewestFile(path.join(config.home, 'play', 'data'), 'live_pose.txt', 3);
+        if (found) galaxyDir = path.dirname(found.file);
       }
-      // 2. SM64 (sm64coopdx): RAM mailbox object (<0.05 ms/poll) with level-editor.sav fallback
-      if (wanted.has('sm64')) {
-        let gotRam = false;
+      const poseFile = galaxyDir ? path.join(galaxyDir, 'live_pose.txt') : null;
+      if (poseFile && fs.existsSync(poseFile)) {
         try {
-          if (!sm64Scanned && Date.now() - sm64LastScan > 1500) {
-            sm64LastScan = Date.now();
-            sm64Scanned = Boolean(await mem.scan('sm64coopdx.exe', SM64_MAGIC));
-          }
-          if (sm64Scanned) {
-            const magicCheck = await mem.sread('sm64coopdx.exe', 0, 12);
-            if (!magicCheck || !magicCheck.equals(SM64_MAGIC)) {
-              sm64Scanned = false;
-            } else {
-              const posBuf = await mem.sread('sm64coopdx.exe', 0xc4, 12);
-              const yawBuf = await mem.sread('sm64coopdx.exe', 0x34, 4);
-              if (posBuf) {
-                const pos = [posBuf.readFloatLE(0), posBuf.readFloatLE(4), posBuf.readFloatLE(8)];
-                const yaw = yawBuf ? (yawBuf.readInt32LE(0) * 360) / 65536 : 0;
-                if (pos.every(v => Number.isFinite(v) && Math.abs(v) < 1e6)) {
-                  publish('sm64', { stage: 'sm64', position: pos, rotation: [0, yaw, 0] });
-                  gotRam = true;
-                }
-              }
-            }
-          }
-        } catch (_) { sm64Scanned = false; }
-        if (!gotRam) {
-          const found = findNewestFile(path.join(config.home, 'play-sm64coopdx'), 'level-editor.sav', 3)
-            || (process.env.APPDATA ? findNewestFile(path.join(process.env.APPDATA, 'sm64coopdx', 'sav'), 'level-editor.sav', 2) : null);
-          if (found && Date.now() - found.mtimeMs < 5000) {
-            try {
-              const raw = fs.readFileSync(found.file, 'utf8');
-              const tele = parseSm64Telemetry(raw);
-              if (tele) telemetries.sm64 = { ...tele, at: Date.now() };
-              const m = /^live_pose=(.+)$/m.exec(raw);
-              if (m) {
-                const nums = m[1].trim().split(/\s+/).map(Number);
-                if (nums.length >= 6 && nums.every(Number.isFinite)) {
-                  publish('sm64', { stage: `${nums[0]}-${nums[1]}`, position: [nums[2], nums[3], nums[4]], rotation: [0, nums[5], 0] });
-                }
-              }
-            } catch (_) {}
-          }
-        }
-      }
-      // 3. Sunshine (sms.exe): persistent live_mem.exe daemon (<0.1 ms/poll)
-      if (wanted.has('sunshine') && config.sunshinePort && fs.existsSync(config.sunshinePort)) {
-        if (smsRva === null) smsRva = findCoffRva(config.sunshinePort, 'gpMarioOriginal') || 0;
-        if (smsRva > 0) {
-          try {
-            const buf = await mem.read('sms.exe', smsRva, 0x18, 12);
-            if (buf) {
-              const pos = [buf.readFloatLE(0), buf.readFloatLE(4), buf.readFloatLE(8)];
-              if (pos.every(v => Number.isFinite(v) && Math.abs(v) < 1e7)) publish('sunshine', { stage: 'sms', position: pos, rotation: [0, 0, 0] });
-            }
-          } catch (_) {}
-        }
-      }
-      // 4. SM64 DS: try Tango PC Port (walk_window.exe _gPlayers RVA 0x1eb5730) first, then melonDS ARM9 GDB stub
-      if (wanted.has('sm64ds')) {
-        let gotPort = false;
-        try {
-          const b = await mem.read32('walk_window.exe', 0x1eb5730, 0x60, 12);
-          if (b) {
-            const pos = [b.readInt32LE(0) / 4096, b.readInt32LE(4) / 4096, b.readInt32LE(8) / 4096];
-            if (pos.every(v => Number.isFinite(v) && Math.abs(v) < 1e6)) {
-              publish('sm64ds', { stage: 'ds-port', position: pos, rotation: [0, 0, 0], transport: 'tango' });
-              gotPort = true;
+          const st = fs.statSync(poseFile);
+          if (Date.now() - st.mtimeMs < 4000) {
+            const text = fs.readFileSync(poseFile, 'utf8');
+            const tele = parseGalaxyTelemetry(text);
+            if (tele) telemetries.galaxy = { ...tele, at: Date.now() };
+            const m = /^P\s+(\S+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)/m.exec(text);
+            if (m) {
+              const vals = m.slice(2).map(Number);
+              if (vals.every(Number.isFinite)) publish('galaxy', { stage: m[1], position: vals.slice(0, 3), rotation: vals.slice(3, 6) });
             }
           }
         } catch (_) {}
-        if (!gotPort) {
-          try {
-            const ptrHex = await gdb.query('m209a47c,4', 200);
-            if (ptrHex && ptrHex.length === 8) {
-              const ptr = Buffer.from(ptrHex, 'hex').readUInt32LE(0);
-              if (ptr >= 0x02000000 && ptr < 0x02400000) {
-                const posHex = await gdb.query(`m${(ptr + 0x60).toString(16)},c`, 200);
-                if (posHex && posHex.length === 24) {
-                  const b = Buffer.from(posHex, 'hex');
-                  const pos = [b.readInt32LE(0) / 4096, b.readInt32LE(4) / 4096, b.readInt32LE(8) / 4096];
-                  if (pos.every(v => Number.isFinite(v) && Math.abs(v) < 1e6)) publish('sm64ds', { stage: 'ds', position: pos, rotation: [0, 0, 0], ptr, transport: 'gdb' });
-                }
+      }
+    }
+    // 2. SM64 (sm64coopdx): level-editor.sav for the full telemetry, and the RAM mailbox object (<0.05 ms/poll) for a fresher pose
+    if (wanted.has('sm64')) {
+      let gotRam = false, savedPose = null;
+      if (!sm64Save || (scanTick % 20) === 0) {
+        sm64Save = (findNewestFile(path.join(config.home, 'play-sm64coopdx'), 'level-editor.sav', 3)
+          || (process.env.APPDATA ? findNewestFile(path.join(process.env.APPDATA, 'sm64coopdx', 'sav'), 'level-editor.sav', 2) : null))?.file || null;
+      }
+      try {
+        if (sm64Save && Date.now() - fs.statSync(sm64Save).mtimeMs < 5000) {
+          const raw = fs.readFileSync(sm64Save, 'utf8');
+          const tele = parseSm64Telemetry(raw);
+          if (tele) telemetries.sm64 = { ...tele, at: Date.now() };
+          const nums = /^live_pose=(.+)$/m.exec(raw)?.[1].trim().split(/\s+/).map(Number);
+          if (nums?.length >= 6 && nums.every(Number.isFinite)) savedPose = { stage: `${nums[0]}-${nums[1]}`, position: [nums[2], nums[3], nums[4]], rotation: [0, nums[5], 0] };
+        }
+      } catch (_) { sm64Save = null; }
+      try {
+        if (!sm64Scanned && Date.now() - sm64LastScan > 1500) {
+          sm64LastScan = Date.now();
+          sm64Scanned = await findSm64Box();
+        }
+        if (sm64Scanned) {
+          const magicCheck = await mem.sread('sm64coopdx.exe', sm64Base, 12);
+          if (!magicCheck || !magicCheck.equals(SM64_MAGIC)) {
+            sm64Scanned = false;
+          } else {
+            const posBuf = await mem.sread('sm64coopdx.exe', sm64Base + 0xc4, 12);
+            const yawBuf = await mem.sread('sm64coopdx.exe', sm64Base + 0x34, 4);
+            if (posBuf) {
+              const pos = [posBuf.readFloatLE(0), posBuf.readFloatLE(4), posBuf.readFloatLE(8)];
+              const yaw = yawBuf ? (yawBuf.readInt32LE(0) * 360) / 65536 : 0;
+              if (pos.every(v => Number.isFinite(v) && Math.abs(v) < 1e6)) {
+                publish('sm64', { stage: 'sm64', position: pos, rotation: [0, yaw, 0] });
+                gotRam = true;
               }
             }
-          } catch (_) {}
+          }
         }
+      } catch (_) { sm64Scanned = false; }
+      if (!gotRam && savedPose) publish('sm64', savedPose);
+    }
+    // 3. Sunshine (sms.exe): persistent live_mem.exe daemon (<0.1 ms/poll)
+    if (wanted.has('sunshine') && config.sunshinePort && fs.existsSync(config.sunshinePort)) {
+      if (smsRva === null) smsRva = findCoffRva(config.sunshinePort, 'gpMarioOriginal') || 0;
+      if (smsRva > 0) {
+        try {
+          const buf = await mem.read('sms.exe', smsRva, 0x18, 12);
+          if (buf) {
+            const pos = [buf.readFloatLE(0), buf.readFloatLE(4), buf.readFloatLE(8)];
+            if (pos.every(v => Number.isFinite(v) && Math.abs(v) < 1e7)) publish('sunshine', { stage: 'sms', position: pos, rotation: [0, 0, 0] });
+          }
+        } catch (_) {}
       }
-    } finally { polling = false; }
+    }
+    // 4. SM64 DS: try Tango PC Port (walk_window.exe _gPlayers RVA 0x1eb5730) first, then melonDS ARM9 GDB stub
+    if (wanted.has('sm64ds')) {
+      let gotPort = false;
+      try {
+        const b = await mem.read32(runningGame(), 0x1eb5730, 0x60, 12);
+        if (b) {
+          const pos = [b.readInt32LE(0) / 4096, b.readInt32LE(4) / 4096, b.readInt32LE(8) / 4096];
+          if (pos.every(v => Number.isFinite(v) && Math.abs(v) < 1e6)) {
+            publish('sm64ds', { stage: 'ds-port', position: pos, rotation: [0, 0, 0], transport: 'tango' });
+            gotPort = true;
+          }
+        }
+      } catch (_) {}
+      if (!gotPort) {
+        try {
+          const ptrHex = await gdb.query('m209a47c,4', 200);
+          if (ptrHex && ptrHex.length === 8) {
+            const ptr = Buffer.from(ptrHex, 'hex').readUInt32LE(0);
+            if (ptr >= 0x02000000 && ptr < 0x02400000) {
+              const posHex = await gdb.query(`m${(ptr + 0x60).toString(16)},c`, 200);
+              if (posHex && posHex.length === 24) {
+                const b = Buffer.from(posHex, 'hex');
+                const pos = [b.readInt32LE(0) / 4096, b.readInt32LE(4) / 4096, b.readInt32LE(8) / 4096];
+                if (pos.every(v => Number.isFinite(v) && Math.abs(v) < 1e6)) publish('sm64ds', { stage: 'ds', position: pos, rotation: [0, 0, 0], ptr, transport: 'gdb' });
+              }
+            }
+          }
+        } catch (_) {}
+      }
+    }
   }
 
   function syncTimer() {
-    if (clients.size && !pollTimer) { pollTimer = setInterval(pollOnce, 40); pollTimer.unref(); pollOnce(); }
-    else if (!clients.size && pollTimer) { clearInterval(pollTimer); pollTimer = null; gdb.close(); }
+    const wanted = wantedGames().size;
+    if (wanted && !pollTimer) { pollTimer = setInterval(pollOnce, 40); pollTimer.unref(); pollOnce(); }
+    else if (!wanted && pollTimer) { clearInterval(pollTimer); pollTimer = null; gdb.close(); }
   }
 
   function attachStream(request, response, game) {
@@ -365,26 +388,58 @@ function createLiveBridge(config) {
     request.on('close', () => { clients.delete(entry); syncTimer(); });
   }
 
+  // Keeps a game read for a few seconds more; waits for a first reading when there is none yet.
+  async function watch(game) {
+    if (!Object.hasOwn(states, game) || config.live === false) return;
+    watched[game] = Date.now() + 5000;
+    const fresh = [telemetries[game], states[game]].some(s => s && Date.now() - s.at < 1000);
+    syncTimer();
+    if (!fresh) await pollOnce();
+  }
+
+  // Whether the level Play last started may move the player: true, false, or null when there is none to look at.
+  function galaxyInputAllowed() {
+    const mods = path.join(config.home, 'play', 'data', 'mods');
+    try {
+      const found = fs.readdirSync(mods).filter(name => name.startsWith('level-') && fs.existsSync(path.join(mods, name, 'luma.json')));
+      if (!found.length) return null;
+      return found.some(name => (JSON.parse(fs.readFileSync(path.join(mods, name, 'luma.json'), 'utf8')).permissions || []).some(p => p.name === 'input.inject'));
+    } catch (_) { return null; }
+  }
+
+  // The game empties this file some frames after we write it: what it has not read yet stays, the newest of each kind.
+  function writeCommandFile(text) {
+    const file = path.join(galaxyDir, 'live_cmd.txt'), kind = line => line.split(' ')[0];
+    let waiting = [];
+    try { waiting = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean); } catch (_) {}
+    const lines = text.split('\n'), kinds = new Set(lines.map(kind));
+    // number lines each set another of the player's numbers
+    const kept = waiting.filter(line => ['number', 'luigi'].includes(kind(line)) ? !lines.includes(line) : !kinds.has(kind(line)));
+    while (kept.length && [...kept, ...lines].join('\n').length > 500) kept.shift(); // the game reads 511 bytes
+    try { fs.writeFileSync(file, `${[...kept, ...lines].join('\n')}\n`); } catch (_) {}
+  }
+
   async function sendCommand(game, cmd) {
     const text = String(cmd || '').replace(/[\r\n]+/g, '\n').trim();
     if (!text) return { ok: false };
     const parts = text.split(/\s+/);
     if (!game || game === 'galaxy') {
       if (liveUdp) {
-        const port = states.galaxy?.port || livePort + 1;
+        const port = udpPort || livePort + 1;
         liveUdp.send(Buffer.from(`${text}\n`, 'utf8'), port, '127.0.0.1');
       }
+      if (Date.now() - udpAt < 1000) return { ok: true, transport: 'udp' }; // it listens there: by the file too, it would do it twice
       if (!galaxyDir) {
         const found = findNewestFile(path.join(config.home, 'play', 'data', 'mod-data'), 'live_pose.txt', 2);
         if (found) galaxyDir = path.dirname(found.file);
       }
       if (galaxyDir) {
-        try { fs.writeFileSync(path.join(galaxyDir, 'live_cmd.txt'), `${text}\n`); } catch (_) {}
+        writeCommandFile(text);
       }
       return { ok: true, transport: galaxyDir ? 'fs+udp' : 'udp' };
     }
     if (game === 'sm64') {
-      if (!sm64Scanned) sm64Scanned = Boolean(await mem.scan('sm64coopdx.exe', SM64_MAGIC));
+      if (!sm64Scanned) sm64Scanned = await findSm64Box();
       if (!sm64Scanned) return { ok: false, note: 'sm64coopdx live mailbox not found (start the stage with Play first).' };
       const sendBox = async (kind, v0, v1, v2) => {
         sm64CmdSeq = (sm64CmdSeq % 50000) + 1;
@@ -393,7 +448,7 @@ function createLiveBridge(config) {
         buf.writeFloatLE(Number(v1) || 0, 4);
         buf.writeFloatLE(Number(v2) || 0, 8);
         buf.writeFloatLE(sm64CmdSeq * 16 + kind, 12);
-        await mem.swrite('sm64coopdx.exe', 0x0c, buf);
+        await mem.swrite('sm64coopdx.exe', sm64Base + 0x0c, buf);
         return { ok: true, transport: 'sm64-mailbox' };
       };
       if (parts[0] === 'tp' && parts.length >= 4) return sendBox(1, parts[1], parts[2], parts[3]);
@@ -423,7 +478,7 @@ function createLiveBridge(config) {
       buf.writeInt32LE(Math.round(Number(parts[2]) * 4096), 4);
       buf.writeInt32LE(Math.round(Number(parts[3]) * 4096), 8);
       if (states.sm64ds?.transport === 'tango') {
-        await mem.write32('walk_window.exe', 0x1eb5730, 0x60, buf);
+        await mem.write32(runningGame(), 0x1eb5730, 0x60, buf);
         return { ok: true, transport: 'tango-mem' };
       }
       const ptr = states.sm64ds?.ptr;
@@ -459,6 +514,8 @@ function createLiveBridge(config) {
 
   return {
     attachStream,
+    watch,
+    galaxyInputAllowed,
     sendCommand,
     sendEvalCommand: sendCommand,
     getState: game => states[game] || null,

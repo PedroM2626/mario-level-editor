@@ -27,6 +27,9 @@ const SM64_BUTTONS = {
   q: 0x4000,       // B: dive
 };
 
+// In a list of Orbit's keys these are directions, never the controller's buttons of the same name.
+const DIRECTION_KEYS = new Set(['w', 'a', 's', 'd', 'up', 'down', 'left', 'right']);
+
 const CHEAT_COMMANDS = new Set(['tp', 'lives', 'pace', 'sm64phys', 'dsphys', 'moveobj', 'number', 'luigi', 'stage']);
 
 function parseGalaxyTelemetry(text) {
@@ -113,7 +116,7 @@ function keysToController(action, game) {
   if (len > 1) { sx /= len; sy /= len; }
   const table = game === 'sm64' ? SM64_BUTTONS : GALAXY_BUTTONS;
   let buttons = 0;
-  for (const k of keys) buttons |= table[k] || 0;
+  for (const k of keys) if (!DIRECTION_KEYS.has(k)) buttons |= table[k] || 0;
   const shake = game === 'galaxy' && keys.includes('e');
   return { stickX: sx, stickY: sy, buttons, shake, frames: 6 };
 }
@@ -144,7 +147,14 @@ function createEvalBridge(live) {
     return CHEAT_COMMANDS.has(first);
   }
 
+  // Why the running game cannot take our input, or null when it can (or when that cannot be told from here).
+  const refusal = game => game === 'galaxy' && live.galaxyInputAllowed?.() === false
+    ? { ok: false, refused: true, active: evalActive, game, capabilities: { ...capabilities(game), inputInject: false }, note: 'This stage was started without Eval mode, so Nebula will not take virtual input. Tick "Eval" next to Play as, and press Play in game again.' }
+    : null;
+
   async function setMode(active, game = '') {
+    const refused = active ? refusal(game || activeGame || 'galaxy') : null;
+    if (refused) return refused;
     evalActive = Boolean(active);
     activeGame = game || activeGame;
     if (!activeGame || activeGame === 'galaxy') {
@@ -153,8 +163,9 @@ function createEvalBridge(live) {
     return { active: evalActive, game: activeGame, capabilities: capabilities(activeGame) };
   }
 
-  function getState(game = 'galaxy') {
+  async function getState(game = 'galaxy') {
     const g = game || 'galaxy';
+    await live.watch?.(g); // the game is read while someone asks, with or without the editor's Live on
     const tele = live.getTelemetry?.(g);
     if (tele) return { ...tele, evalActive, capabilities: capabilities(g) };
     const pose = live.getState?.(g);
@@ -186,6 +197,8 @@ function createEvalBridge(live) {
     const g = game || 'galaxy';
     const ctrl = keysToController(action, g);
     if (g === 'galaxy') {
+      const refused = refusal(g);
+      if (refused) return { ...refused, controller: ctrl };
       if (!evalActive) {
         evalActive = true;
         activeGame = 'galaxy';
@@ -207,7 +220,7 @@ function createEvalBridge(live) {
   async function resetStage(game, { stage = '', scenario = 1 } = {}) {
     const g = game || 'galaxy';
     if (g === 'galaxy') {
-      const target = stage || getState('galaxy')?.stage || '';
+      const target = stage || (await getState('galaxy'))?.stage || '';
       if (!target) return { ok: false, note: 'No active Galaxy stage to reset.' };
       return live.sendEvalCommand('galaxy', `reset ${target} ${Number(scenario) || 1}`);
     }

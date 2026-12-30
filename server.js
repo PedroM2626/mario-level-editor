@@ -58,7 +58,7 @@ function createApp(config) {
   const levelsDir = game => path.join(config.home, 'levels', game);
   const levelFile = (game, file) => { const at = path.resolve(String(file || '')); if (path.dirname(at) !== path.resolve(levelsDir(game)) || !at.endsWith('.json')) throw new Error('That level is not in the editor\'s folder.'); return at; };
   const check = (game, input) => checked(lib(game), game, input);
-  const DEFAULT_PREFS = { retryDefault: false, lives: { galaxy: 4, sunshine: 4, sm64: 4, sm64ds: 4 }, sunshine: { engine: 'native', frameRate: 60, fps60: true, volume: 100 }, sm64: { engine: 'coopdx', volume: 100, resolution: '960x720' }, sm64ds: { engine: 'melonds', volume: 100, overclock: 300, renderer: 0, scale: 3, betterPolygons: false, screenFilter: false } };
+  const DEFAULT_PREFS = { retryDefault: false, lives: { galaxy: 4, sunshine: 4, sm64: 4, sm64ds: 4 }, sunshine: { engine: 'native', frameRate: 60, fps60: true, volume: 100 }, sm64: { engine: 'coopdx', volume: 100, resolution: '960x720' }, sm64ds: { engine: 'melonds', volume: 100, overclock: 300, renderer: 0, scale: 3, betterPolygons: false, screenFilter: false, logic60: false } };
   const loadPrefs = () => {
     const p = config.prefs || {};
     return {
@@ -87,6 +87,7 @@ function createApp(config) {
         scale: cleanNum(next?.sm64ds?.scale, 1, 8, 3),
         betterPolygons: Boolean(next?.sm64ds?.betterPolygons),
         screenFilter: Boolean(next?.sm64ds?.screenFilter),
+        logic60: Boolean(next?.sm64ds?.logic60),
       },
     };
     config.prefs = clean;
@@ -211,7 +212,7 @@ function createApp(config) {
       }
       if (g === 'sm64ds' && prefs.sm64ds.engine === 'native' && config.sm64dsPort && fs.existsSync(config.sm64dsPort)) {
         const sm64dsPort = require('./sm64ds-port');
-        return sm64dsPort.playNative({ program: config.sm64dsPort, liveMem: path.join(config.home, 'live_mem.exe'), ds: lib(g), project: worked(g, input), star: scenario, character, volume: prefs.sm64ds.volume });
+        return sm64dsPort.playNative({ program: config.sm64dsPort, liveMem: path.join(config.home, 'live_mem.exe'), ds: lib(g), project: worked(g, input), star: scenario, character, volume: prefs.sm64ds.volume, logic60: prefs.sm64ds.logic60 });
       }
       if (g === 'sm64' || g === 'sm64ds') {
         const program = g === 'sm64' ? config.mupen64plus : (config.melonds && fs.existsSync(config.melonds) ? config.melonds : config.desmume), rom = lib(g).build(worked(g, input), { play: { star: scenario, character } });
@@ -249,7 +250,7 @@ function createApp(config) {
       if (request.method === 'GET' && url === '/api/live/stream') return live.attachStream(request, response, parsed.searchParams.get('game') || '');
       if (request.method === 'GET' && url === '/api/eval/state') {
         const g = parsed.searchParams.get('game') || 'galaxy';
-        const state = evalBridge.getState(g);
+        const state = await evalBridge.getState(g);
         return send(200, 'application/json', JSON.stringify(state || { ok: false, game: g, note: 'No live telemetry yet.', capabilities: evalBridge.capabilities(g) }));
       }
       if (request.method === 'POST' && url.startsWith('/api/eval/')) {
@@ -257,8 +258,9 @@ function createApp(config) {
         const chunks = [];
         for await (const chunk of request) chunks.push(chunk);
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
-        if (url === '/api/eval/mode') return send(200, 'application/json', JSON.stringify(await evalBridge.setMode(body.active, body.game || '')));
-        if (url === '/api/eval/action') return send(200, 'application/json', JSON.stringify(await evalBridge.sendAction(body.game || 'galaxy', body.action ?? body.keys ?? [])));
+        const answer = result => send(result.refused ? 409 : 200, 'application/json', JSON.stringify(result));
+        if (url === '/api/eval/mode') return answer(await evalBridge.setMode(body.active, body.game || ''));
+        if (url === '/api/eval/action') return answer(await evalBridge.sendAction(body.game || 'galaxy', body.action ?? body.keys ?? []));
         if (url === '/api/eval/reset') return send(200, 'application/json', JSON.stringify(await evalBridge.resetStage(body.game || 'galaxy', body)));
         return send(404, 'application/json', JSON.stringify({ ok: false, note: 'Unknown eval endpoint.' }));
       }

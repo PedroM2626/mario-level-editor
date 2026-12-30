@@ -656,8 +656,11 @@
         bp.addEventListener('change', () => save(s => { s.sm64ds.betterPolygons = bp.checked; }));
         const sf = make('input', { type: 'checkbox', checked: Boolean(state.sm64ds.screenFilter) });
         sf.addEventListener('change', () => save(s => { s.sm64ds.screenFilter = sf.checked; }));
+        const l60 = make('input', { type: 'checkbox', checked: Boolean(state.sm64ds.logic60) });
+        l60.addEventListener('change', () => save(s => { s.sm64ds.logic60 = l60.checked; }));
         main.replaceChildren(make('section', {}, make('h3', { textContent: 'Super Mario 64 DS (Native PC Port / melonDS)' }),
           make('label', { className: 'gx-row', title: 'Native PC Port runs at 60+ FPS in HD widescreen with analog stick; switch to melonDS for added objects, custom physics, or ROM patches' }, make('span', { textContent: 'Play engine' }), eng),
+          make('label', { className: 'world-check', title: 'Native PC Port v1.3.9 only: the game itself runs 60 times a second instead of 30, changed in memory at Play. Mario, the camera, coins and stars move at 60; enemies, bosses and platforms keep their right speed at 30 positions a second' }, l60, make('span', { textContent: 'Real 60 Hz logic (PC port, prototype)' })),
           make('label', { className: 'gx-row', title: 'melonDS only: Software is 1x with guaranteed 60 FPS' }, make('span', { textContent: 'melonDS 3D Renderer' }), rend),
           make('label', { className: 'gx-row', title: 'melonDS only: internal 3D resolution multiplier' }, make('span', { textContent: 'melonDS Resolution scale' }), sc),
           make('label', { className: 'world-check', title: 'melonDS only: improves polygon splitting in OpenGL modes' }, bp, make('span', { textContent: 'Better polygons (melonDS OpenGL)' })),

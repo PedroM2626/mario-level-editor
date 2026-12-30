@@ -5,7 +5,12 @@
      scan   <exeName> <hexPattern>                           -> "OK <addrHex>" or "ERR <code>"
      sread  <exeName> <offHex> <sizeBytes>                   -> "OK <hex>" or "ERR <code>"
      swrite <exeName> <offHex> <hexBytes>                    -> "OK"       or "ERR <code>"
-     quit                                                    -> exits cleanly */
+     alloc  <exeName> <sizeBytes>                            -> "OK <addrHex> <moduleBaseHex>": a new executable page
+     match  <exeName> <addrHex> <hexBytes>                   -> "OK" if memory holds exactly these bytes
+     poke   <exeName> <addrHex> <hexBytes>                   -> "OK": writes code or data, whatever its protection
+     freeze <exeName> <1|0>                                  -> "OK": pauses / resumes the whole process
+     <exeName> may be name.exe@pid, for one process among several of the same name.
+     quit                                                    -> exits cleanly (and resumes a paused process) */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <tlhelp32.h>
@@ -58,6 +63,20 @@ static uintptr_t find_base(DWORD pid, const char* name) {
     return base;
 }
 
+/* Pausing keeps the game from running a half-written instruction. */
+static HANDLE paused = NULL;
+static int set_paused(int on) {
+    typedef LONG (NTAPI *nt_fn)(HANDLE);
+    if (on == (paused != NULL)) return 1;
+    nt_fn fn = (nt_fn)(void*)GetProcAddress(GetModuleHandleA("ntdll.dll"), on ? "NtSuspendProcess" : "NtResumeProcess");
+    HANDLE proc = on ? OpenProcess(PROCESS_SUSPEND_RESUME, FALSE, cached_pid) : paused;
+    int ok = fn && proc && fn(proc) >= 0;
+    if (on && ok) { paused = proc; return 1; }
+    if (proc) CloseHandle(proc);
+    if (!on) paused = NULL;
+    return ok;
+}
+
 static int ensure_attached(const char* exe) {
     if (cached_proc && _stricmp(cached_exe, exe) == 0) {
         DWORD code = 0;
@@ -66,9 +85,13 @@ static int ensure_attached(const char* exe) {
     } else if (cached_proc) {
         reset_cache();
     }
-    DWORD pid = find_pid(exe);
+    char name[128];
+    strncpy_s(name, sizeof(name), exe, _TRUNCATE);
+    char* at = strchr(name, '@');
+    if (at) *at = 0;
+    DWORD pid = at ? (DWORD)strtoul(at + 1, NULL, 10) : find_pid(name);
     if (!pid) return 0;
-    uintptr_t base = find_base(pid, exe);
+    uintptr_t base = find_base(pid, name); /* 0 when that process is another program */
     if (!base) return 0;
     HANDLE proc = OpenProcess(PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_INFORMATION, FALSE, pid);
     if (!proc) proc = OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, FALSE, pid);
@@ -293,6 +316,28 @@ int main(void) {
             char d[700] = "";
             sscanf_s(line, "%*s %*s %*s %*s %*s %699s", d, (unsigned)sizeof(d));
             do_tango_hook((int32_t)strtol(a, NULL, 10), (int32_t)strtol(b, NULL, 10), (int32_t)strtol(c, NULL, 10), d);
+        } else if (strcmp(cmd, "alloc") == 0) {
+            LPVOID page = VirtualAllocEx(cached_proc, NULL, (size_t)strtoul(a, NULL, 10), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+            if (!page) { puts("ERR alloc"); continue; }
+            printf("OK %llx %llx\n", (unsigned long long)(uintptr_t)page, (unsigned long long)cached_base);
+        } else if ((strcmp(cmd, "match") == 0 || strcmp(cmd, "poke") == 0) && n >= 4) {
+            LPVOID at = (LPVOID)(uintptr_t)strtoull(a, NULL, 16);
+            unsigned char buf[256], now[256];
+            size_t len = parse_hex(b, buf, sizeof(buf));
+            SIZE_T got = 0;
+            if (len == 0) { puts("ERR len"); continue; }
+            if (cmd[0] == 'm') {
+                puts(ReadProcessMemory(cached_proc, at, now, len, &got) && got == len && memcmp(buf, now, len) == 0 ? "OK" : "ERR differs");
+                continue;
+            }
+            DWORD prot = 0;
+            if (!VirtualProtectEx(cached_proc, at, len, PAGE_EXECUTE_READWRITE, &prot)) { puts("ERR protect"); continue; }
+            BOOL ok = WriteProcessMemory(cached_proc, at, buf, len, &got) && got == len;
+            VirtualProtectEx(cached_proc, at, len, prot, &prot);
+            FlushInstructionCache(cached_proc, at, len);
+            puts(ok ? "OK" : "ERR write");
+        } else if (strcmp(cmd, "freeze") == 0) {
+            puts(set_paused(a[0] == '1') ? "OK" : "ERR freeze");
         } else if (strcmp(cmd, "scan") == 0) {
             unsigned char pat[64];
             size_t len = parse_hex(a, pat, sizeof(pat));
@@ -353,6 +398,7 @@ int main(void) {
             puts("ERR cmd");
         }
     }
+    set_paused(0);
     reset_cache();
     return 0;
 }

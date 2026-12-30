@@ -142,8 +142,16 @@ function buildLvlm(ds, project) {
 
 const CHARACTERS = ['Mario', 'Luigi', 'Wario', 'Yoshi'];
 
+// The game for live_mem.exe: the one the last Play opened while it runs, for there may be another window of the port; else any.
+const EXE = 'walk_window.exe';
+let opened = 0;
+function runningGame() {
+  try { if (opened) { process.kill(opened, 0); return `${EXE}@${opened}`; } } catch { opened = 0; }
+  return EXE;
+}
+
 // Patch player jump/run/strength tables and inject runtime x86 hooks (gravity, groundPace, enemyPace) in walk_window.exe RAM.
-function applyRamPhysics(liveMem, ds, physics) {
+function applyRamPhysics(liveMem, ds, physics, game = EXE) {
   if (!liveMem || !fs.existsSync(liveMem) || !physics || !Object.keys(physics).length) return { applied: 0, hooked: false };
   const cmds = [];
 
@@ -151,26 +159,26 @@ function applyRamPhysics(liveMem, ds, physics) {
   const runKeys = ['runMario', 'runLuigi', 'runWario', 'runYoshi'];
   if (runKeys.some(k => physics[k])) {
     const def = [0x0e66, 0x0ccc, 0x0c00, 0x0ccc];
-    cmds.push('scan walk_window.exe 660ecc0c000ccc0c');
+    cmds.push(`scan ${game} 660ecc0c000ccc0c`);
     const b = Buffer.alloc(8);
     runKeys.forEach((k, i) => b.writeUInt16LE(physics[k]?.[0] !== undefined ? Math.max(1, Math.min(65535, Math.round(physics[k][0] / 40 * 4096))) : def[i], i * 2));
-    cmds.push(`swrite walk_window.exe 0 ${b.toString('hex')}`);
+    cmds.push(`swrite ${game} 0 ${b.toString('hex')}`);
   }
   // 2. Jump strength halfwords (STRENGTH): [0x1000, 0x1000, 0x0d1e, 0x0e66]
   const strKeys = ['strengthMario', 'strengthLuigi', 'strengthWario', 'strengthYoshi'];
   if (strKeys.some(k => physics[k])) {
     const def = [0x1000, 0x1000, 0x0d1e, 0x0e66];
-    cmds.push('scan walk_window.exe 001000101e0d660e');
+    cmds.push(`scan ${game} 001000101e0d660e`);
     const b = Buffer.alloc(8);
     strKeys.forEach((k, i) => b.writeUInt16LE(physics[k]?.[0] !== undefined ? Math.max(1, Math.min(65535, Math.round(physics[k][0] * 4096))) : def[i], i * 2));
-    cmds.push(`swrite walk_window.exe 0 ${b.toString('hex')}`);
+    cmds.push(`swrite ${game} 0 ${b.toString('hex')}`);
   }
   // 3. Runtime x86 hooks for gravity, groundPace (moving platforms), and enemyPace (enemies)
   const grav = physics.gravity?.[0] ?? 1, ground = physics.groundPace?.[0] ?? 1, enemy = physics.enemyPace?.[0] ?? 1;
   const wantsHook = grav !== 1 || ground !== 1 || enemy !== 1;
   if (wantsHook && ds?.kinds) {
     const kindsHex = Buffer.from(ds.kinds()).toString('hex');
-    cmds.push(`tangohook walk_window.exe ${Math.round(grav * 256)} ${Math.round(ground * 256)} ${Math.round(enemy * 256)} ${kindsHex}`);
+    cmds.push(`tangohook ${game} ${Math.round(grav * 256)} ${Math.round(ground * 256)} ${Math.round(enemy * 256)} ${kindsHex}`);
   }
   if (!cmds.length) return { applied: 0, hooked: false };
   cmds.push('quit');
@@ -181,7 +189,7 @@ function applyRamPhysics(liveMem, ds, physics) {
   return { applied: okWrites, hooked };
 }
 
-async function playNative({ program, liveMem = '', ds, project, star = 1, character = 'Mario', volume = 100 }) {
+async function playNative({ program, liveMem = '', ds, project, star = 1, character = 'Mario', volume = 100, logic60 = false }) {
   const assetRoot = path.dirname(program);
   const srcRomdata = path.join(assetRoot, 'build', 'assets', 'romdata.bin');
   if (!fs.existsSync(srcRomdata)) {
@@ -211,8 +219,9 @@ async function playNative({ program, liveMem = '', ds, project, star = 1, charac
     SM64DS_STAR_FILTER: String(act),
     SM64DS_SKIP_MENU: '1',
     SM64DS_SKIP_INTRO: '1',
-    SM64DS_SMOOTH_MOTION: '1',
-    SM64DS_SCENE_INTERP: '1',
+    // In-between pictures are for 30 ticks a second; 60 real ones need none.
+    SM64DS_SMOOTH_MOTION: logic60 ? '0' : '1',
+    SM64DS_SCENE_INTERP: logic60 ? '0' : '1',
     SM64DS_FRAME_RATE: '60',
     SM64DS_VSYNC: '0',
     SM64DS_SMOOTH_MODELS: '1',
@@ -230,12 +239,19 @@ async function playNative({ program, liveMem = '', ds, project, star = 1, charac
     ...(project.unlockCaps ? { SM64DS_CAPS_SEED: '0x20000' } : {}),
   };
   const pid = await start(program, [], { name: 'walk_window.exe', setting: 'sm64dsPort', cwd: assetRoot, env, wait: 2200 });
-  const phys = applyRamPhysics(liveMem, ds, project.physics);
+  opened = pid;
+  const game = runningGame();
+  // With 60 Hz logic the paces go into its own rule for whose turn it is; the hook then only changes gravity.
+  const ground = project.physics?.groundPace?.[0] ?? 1, enemy = project.physics?.enemyPace?.[0] ?? 1;
+  const sixty = logic60 ? require('./sm64ds-60').enable(liveMem, { kinds: ds.kinds(), ground, enemy }, game) : null;
+  const phys = applyRamPhysics(liveMem, ds, sixty?.on ? { ...project.physics, groundPace: [1], enemyPace: [1] } : project.physics, game);
+  const paced = sixty?.on && (ground !== 1 || enemy !== 1);
   const notes = [];
   if (sections) notes.push(`${sections} LVLM section${sections === 1 ? '' : 's'}`);
   if (phys.applied) notes.push(`${phys.applied} speed/jump table${phys.applied === 1 ? '' : 's'}`);
-  if (phys.hooked) notes.push('gravity/platform/enemy pace hooked in RAM');
+  if (phys.hooked || paced) notes.push('gravity/platform/enemy pace hooked in RAM');
+  if (sixty) notes.push(sixty.on ? 'real 60 Hz logic (prototype)' : `still 30 Hz logic: ${sixty.why}`);
   return { pid, message: `SM64 DS Native PC Port (Tango HD) opened${notes.length ? `: ${notes.join(', ')}` : ''}.` };
 }
 
-module.exports = { playNative, buildLvlm };
+module.exports = { playNative, buildLvlm, runningGame };

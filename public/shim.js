@@ -48,7 +48,7 @@
     worldModMarkers: async () => [], nativeMods: async () => [], worldRelease: async () => {},
     worldSave: project => ask('save', project), worldProjects: () => ask('projects'), worldOpen: file => ask('open', file), worldDelete: file => ask('delete', file),
     worldImport: kind => kind ? unavailable() : pickFile(), worldExport: (project, kind) => ask('export', project, kind), worldBudget: (project, episode) => ask('budget', project, episode),
-    worldPlay: async project => { const result = await ask('play', project, window.smsGalaxy.star(), document.getElementById('gx-character').value); window.smsEditor.flash(result.message); },
+    worldPlay: async project => { const result = await ask('play', project, window.smsGalaxy.star(), document.getElementById('gx-character').value, wanted === 'galaxy' && document.getElementById('gx-eval').checked); window.smsEditor.flash(result.message); },
     worldTextures: (base, list) => ask('textures', base, list), worldModels: (base, list) => ask('models', base, list), worldModelPieces: async () => [],
     worldRetexturable: ref => ask('retexturable', ref), worldStagePlan: project => ask('stagePlan', project),
     worldTextureImport: unavailable, worldModelImport: async () => (await pickModel())?.model || null, worldSavePicture: unavailable,

@@ -388,6 +388,38 @@ test('sm64ds-port: buildLvlm encodes valid LVLM v1 sections for moved/added obje
   assert.strictEqual(res.data.readUInt16LE(6), 3); // 3 sections
 });
 
+test('sm64ds-60: every change keeps its length, lands in the added code, and only courses turn 60 Hz on', () => {
+  const { build, enable } = require('../sm64ds-60'), cave = 0x20000000, { code, changes } = build(cave);
+  assert.ok(code.length < 8192);
+  const spans = changes.map(c => [c.at, c.at + c.was.length]).sort((a, b) => a[0] - b[0]);
+  spans.forEach((s, i) => assert.ok(!i || s[0] >= spans[i - 1][1], 'two changes overlap'));
+  let courses = 0, off = 0;
+  for (const c of changes) {
+    assert.strictEqual(c.now.length, c.was.length);
+    assert.ok(!c.now.equals(c.was));
+    if (c.was.length < 5) continue;
+    const at = c.at + 5 + c.now.readInt32LE(1) - cave;
+    assert.ok([0xe8, 0xe9].includes(c.now[0]) && at >= 16 && at < code.length && at % 16 === 0);
+    if (c.was[0] !== 0xc7) continue;
+    // mov word [flags], on; mov dword [divider], n; ret
+    assert.strictEqual(code.readUInt32LE(at + 3), cave);
+    if (code[at + 7]) { courses++; assert.strictEqual(code.readUInt32LE(at + 15), 1); } else { off++; assert.strictEqual(code.readUInt32LE(at + 15), c.was.readUInt32LE(6)); }
+  }
+  assert.deepStrictEqual([courses, off], [4, 21]);
+  assert.strictEqual(enable(path.join(os.tmpdir(), 'no-such-live-mem.exe')).on, false);
+  assert.strictEqual(require('../sm64ds-port').runningGame(), 'walk_window.exe'); // by name until Play opens one
+});
+
+test('sm64ds-60: objects without half steps take whole ones every other tick, at the pace of their kind', () => {
+  const { table, SMOOTH } = require('../sm64ds-60'), kinds = []; kinds[29] = 1; kinds[200] = 2;
+  const t = table({ kinds, ground: 0.5, enemy: 1.5 }), at = id => t.readUInt16LE(id * 2);
+  assert.strictEqual(t.length, 720);
+  for (const id of Object.keys(SMOOTH)) assert.strictEqual(at(id), 256, `object ${id} runs every tick`);
+  for (const id of [3, 334, 335, 346]) assert.strictEqual(at(id), 256, `${id} is not part of the course`);
+  assert.deepStrictEqual([at(29), at(200), at(276)], [0x8000 | 64, 0x8000 | 192, 0x8000 | 128]);
+  assert.strictEqual(table({ enemy: 1000, kinds }).readUInt16LE(400), 0xffff); // never spills into the whole-step bit
+});
+
 // --- Prefabs / obstacle templates ---
 test('prefabs: save relative to centroid, list, instantiate at anchor, delete', () => {
   const prefabs = require('../prefabs');
@@ -588,7 +620,9 @@ test('server: /api/eval/* serves telemetry, forwards virtual input, and blocks c
   const dgram = require('dgram'), http = require('http');
   const { createApp, settings } = require('../server');
   const port = 18794;
-  const app = createApp({ ...settings(), port });
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mle-eval-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const app = createApp({ ...settings(), home, port });
   await new Promise(r => app.listen(port, '127.0.0.1', r));
   t.after(() => app.close());
 
@@ -638,4 +672,96 @@ test('server: /api/eval/* serves telemetry, forwards virtual input, and blocks c
   // Disable eval mode -> cheat commands allowed again
   await post('/api/eval/mode', { active: false, game: 'galaxy' });
   assert.strictEqual((await post('/api/live/cmd', { game: 'galaxy', cmd: 'tp 0 0 0' })).status, 200);
+});
+
+test('eval-bridge: direction keys never press the controller button of the same name', () => {
+  const { keysToController, GALAXY_BUTTONS, SM64_BUTTONS } = require('../eval-bridge');
+  for (const game of ['galaxy', 'sm64']) for (const key of ['w', 'a', 's', 'd', 'up', 'down', 'left', 'right']) {
+    const made = keysToController([key], game);
+    assert.strictEqual(made.buttons, 0, `${game} ${key}`);
+    assert.strictEqual(Math.abs(made.stickX) + Math.abs(made.stickY), 1);
+  }
+  assert.strictEqual(keysToController(['a', 'space'], 'sm64').buttons, SM64_BUTTONS.space);
+  // named as buttons, they still are buttons
+  assert.strictEqual(keysToController({ stick: [0, 0], buttons: ['a', 'left'] }, 'galaxy').buttons, GALAXY_BUTTONS.a | GALAXY_BUTTONS.left);
+});
+
+// live_mem.exe played by a script: a running sm64coopdx whose mailbox is always found.
+const fakeMemory = (t, answers) => {
+  const childProcess = require('child_process'), { EventEmitter } = require('events'), real = childProcess.spawn;
+  let asked = 0, most = 0;
+  childProcess.spawn = () => {
+    const proc = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), exitCode: null, killed: false, kill() { this.killed = true; } });
+    proc.stdin = { write(line) { if (line === 'quit\n') return; most = Math.max(most, ++asked); setTimeout(() => { asked--; proc.stdout.emit('data', Buffer.from(`${answers(line.trim())}\n`)); }, 5); } };
+    return proc;
+  };
+  delete require.cache[require.resolve('../live')];
+  const { createLiveBridge } = require('../live');
+  childProcess.spawn = real;
+  t.after(() => { delete require.cache[require.resolve('../live')]; });
+  return { createLiveBridge, most: () => most };
+};
+
+test('eval-bridge: SM64 gives full telemetry with no stream open and the mailbox found, while commands are sent', async t => {
+  const { createEvalBridge } = require('../eval-bridge');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mle-eval-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(home, 'live_mem.exe'), '');
+  fs.mkdirSync(path.join(home, 'play-sm64coopdx/sav'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'play-sm64coopdx/sav/level-editor.sav'), '[storage]\nlive_pose=9 1 1.0 2.0 3.0 0.0\neval_state=T 9-1 1 5 1.00 2.00 3.00 0.00 0.00 0.00 0 -1 0 0.00 0.00 0.00 1 4 0 0 1 1.00 2.00 3.00 0.00 0.00 1.00 8\n');
+  const magic = Buffer.alloc(12);
+  [13579.25, -24680.5, 31415.75].forEach((v, i) => magic.writeFloatLE(v, i * 4));
+  // as in the game: the place is there for drawing first, and the numbers the Lua code reads come after it
+  const box = Buffer.alloc(0x800);
+  for (const at of [0, 0xc, 0x23c]) magic.copy(box, at);
+  const written = [];
+  const memory = fakeMemory(t, line => {
+    const [verb, , offset, last] = line.split(' ');
+    if (verb === 'swrite') { written.push(parseInt(offset, 16)); return 'OK'; }
+    if (verb === 'scan') return 'OK 1000';
+    return `OK ${box.toString('hex', parseInt(offset, 16), parseInt(offset, 16) + Number(last))}`;
+  });
+  const live = memory.createLiveBridge({ home, port: 18796 });
+  t.after(() => live.close());
+  const bridge = createEvalBridge(live);
+  const first = await bridge.getState('sm64');
+  assert.strictEqual(first.health, 8);
+  assert.strictEqual(first.complete, true);
+  assert.deepStrictEqual(first.position, [1, 2, 3]);
+  // polling and commands share one helper program, one question at a time
+  for (let i = 0; i < 10; i++) {
+    const [sent, state] = await Promise.all([bridge.sendAction('sm64', ['w']), bridge.getState('sm64')]);
+    assert.strictEqual(sent.ok, true);
+    assert.strictEqual(state.health, 8);
+    await new Promise(r => setTimeout(r, 15));
+  }
+  assert.deepStrictEqual(written, Array(10).fill(0x23c + 0xc));
+  assert.strictEqual(memory.most(), 1);
+});
+
+test('eval-bridge: Galaxy says so when its level was started without Eval mode', async t => {
+  const { createEvalBridge } = require('../eval-bridge'), { createLiveBridge } = require('../live');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mle-eval-')), mod = path.join(home, 'play/data/mods/level-x'), data = path.join(home, 'play/data/mod-data/level-x');
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  for (const dir of [mod, data]) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(data, 'live_pose.txt'), 'P X 1 2 3 0 0 0\n');
+  const live = createLiveBridge({ home, port: 18798 });
+  t.after(() => live.close());
+  const bridge = createEvalBridge(live);
+  fs.writeFileSync(path.join(mod, 'luma.json'), '{}');
+  assert.strictEqual((await bridge.setMode(true, 'galaxy')).refused, true);
+  assert.strictEqual((await bridge.sendAction('galaxy', ['w'])).refused, true);
+  assert.strictEqual(bridge.isEvalActive(), false);
+  fs.writeFileSync(path.join(mod, 'luma.json'), JSON.stringify({ permissions: [{ name: 'input.inject', why: 'x' }] }));
+  assert.strictEqual((await bridge.setMode(true, 'galaxy')).active, true);
+  // commands the game has not read yet are not lost to the next one
+  await bridge.resetStage('galaxy', { stage: 'X' });
+  await bridge.sendAction('galaxy', ['w']);
+  await bridge.sendAction('galaxy', ['a']);
+  assert.strictEqual(fs.readFileSync(path.join(data, 'live_cmd.txt'), 'utf8'), 'eval 1\nreset X 1\ninp -1.000 0.000 0 0 6\n');
+});
+
+test('page: Play in game passes the Eval box on for Galaxy', () => {
+  assert.match(fs.readFileSync(path.join(__dirname, '../page.js'), 'utf8'), /id="gx-eval" type="checkbox"/);
+  assert.match(fs.readFileSync(path.join(__dirname, '../public/shim.js'), 'utf8'), /wanted === 'galaxy' && document\.getElementById\('gx-eval'\)\.checked/);
 });

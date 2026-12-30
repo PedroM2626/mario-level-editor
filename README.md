@@ -44,6 +44,8 @@ level, the editor shows its reason.
   - Generates deterministic seeded variants (`--kind=random`) or progressive difficulty curricula (`--kind=curriculum`) with `manifest.json` metadata via UI (**Modes and randomizer > Batch / RL Curriculum…**) or CLI:
     `node batch.js LEVEL.json OUT_DIR --kind=curriculum --count=10 --mode=platforms,spins --from=1.0 --to=2.5`
 - **Sim-to-Real Validation Bridge (`eval-bridge.js`, `orbit-rl-lab/tools/mle_eval.py`)**:
+  - Galaxy: tick **Eval** next to Play as before Play in game. Only then does the mod ask Nebula for `input.inject` and `net.local`; without it `/api/eval/mode` and `/api/eval/action` answer HTTP `409` with the reason.
+  - The game is read while a program asks, with or without **Live** on. A text box of the game holds input until A closes it (the first visit to an SM64 course opens one).
   - Read-only telemetry endpoints (`GET /api/eval/state?game=...`, `POST /api/eval/mode`, `POST /api/eval/action`, `POST /api/eval/reset`).
   - While eval mode is active, memory-writing commands (`tp`, `lives`, `pace`, `sm64phys`, `dsphys`, `moveobj`) return HTTP `403`.
   - **Galaxy (Nebula)**: full `T` telemetry (position, velocity, gravity, rotation, grounded, lives, coins, dead, star demo, camera basis) + `luma_input.h` `input.inject` virtual controller + deterministic stage reset. (`health` is honestly `null` because `smg_game.dll` does not export `getPlayerHealth`.)
@@ -120,6 +122,12 @@ and the star an object is there for. Models are found by following the game's ow
 (60 FPS with `sm64ds60fps.xdelta`, Software Threaded renderer, 300% overclock, and live ARM9 GDB sync) or DeSmuME, with
 Mario, Luigi, Wario or Yoshi. An optional experimental Tango PC port engine (`sm64dsPort`) is also selectable in
 Settings, though it remains at 30 Hz logic upstream.
+
+**Real 60 Hz logic (PC port, prototype)** in Settings > SM64 DS makes the port v1.3.9 itself tick 60 times a second, in memory only
+(`sm64ds-60.js`). Mario's walking and jumping, the camera, coins and stars move at 60 positions a second and keep their 30 Hz speed (Mario
+within about 5% in the moves measured). Enemies, bosses, platforms, doors, particles, cutscenes, and Mario when he swims, climbs, flies or is
+hurt take their original steps every other tick: the right speed, at 30 positions a second. `gravity`, `groundPace` and `enemyPace` work with it.
+Menus and minigames stay as they were. Not checked yet: flying, shells, cannons, two or more players.
 
 - **Physics and speeds**: patches player jump, gravity, and run speed, plus an ARM pace routine for moving ground
   (`groundPace`) and enemies (`enemyPace`).

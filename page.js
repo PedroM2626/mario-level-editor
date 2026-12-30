@@ -89,6 +89,7 @@ const GALAXY_TOOLS = `<button id="gx-settings" class="subtle" title="Stage skybo
 <button id="gx-challenge" class="subtle" title="Modes for the whole stage, and a randomizer with a seed">Modes and randomizer</button>
 <button id="gx-own-model" class="subtle gx-sm64" title="Import a .glb or .obj model with solid ground into this course">Add .glb/.obj</button>
 <label class="world-level-picker gx-who"><span>Play as</span><select id="gx-character" aria-label="Who plays"><option>Mario</option><option>Luigi</option><option>Wario</option><option>Yoshi</option></select></label>
+<label class="world-check gx-galaxy" title="Play in game lets a program on this computer move the player (/api/eval, mle_eval.py)"><input id="gx-eval" type="checkbox"><span>Eval</span></label>
 <div class="gx-tools">
   <label class="world-level-picker gx-only"><span>Star</span><select id="gx-star" aria-label="Show the layers of one star"></select></label>
   <button id="gx-show" class="subtle gx-galaxy" popovertarget="gx-show-menu">Show</button>
