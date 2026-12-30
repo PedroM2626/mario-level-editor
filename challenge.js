@@ -36,7 +36,7 @@ const PARTS = [
   { id: 'swap', label: 'Which enemy stands where' }, { id: 'items', label: 'Which item lies where' },
 ];
 const LEVELS = { light: { label: 'Light', range: [0.75, 1.5], move: 100 }, hard: { label: 'Hard', range: [0.5, 2.5], move: 250 }, chaos: { label: 'Chaos', range: [0.25, 5], move: 600 } };
-const LIMIT = { min: 0.1, max: 10 };
+const LIMIT = { min: 0.1, max: 100 };
 
 // The same number, 0 to 1, for the same words on every computer.
 function roll(...words) {
