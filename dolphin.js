@@ -151,11 +151,11 @@ ${memory.map(m => `<memory offset="0x${word(m.at)}" value="${m.value}"${m.was ? 
 }
 function putFiles(folder, files) { for (const [name, data] of files) { const at = path.join(folder, name); fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, data); } }
 // As Riivolution wants it on a card: riivolution/<id>.xml, and the files in a folder of their own.
-function exportRiivolution({ folder, id, name, files }) {
+function exportRiivolution({ folder, id, name, files, memory }) {
   putFiles(path.join(folder, id), files);
   const patch = path.join(folder, 'riivolution', `${id}.xml`);
   fs.mkdirSync(path.dirname(patch), { recursive: true });
-  fs.writeFileSync(patch, galaxy2Patch({ files, folder: `/${id}`, name: name || 'Level' }));
+  fs.writeFileSync(patch, galaxy2Patch({ files, memory, folder: `/${id}`, name: name || 'Level' }));
   return patch;
 }
 
@@ -171,7 +171,7 @@ function wiiProfile(folder, owner, volume) {
     fs.writeFileSync(main, /^Volume\s*=/m.test(text) ? text.replace(/^Volume\s*=.*$/m, `Volume = ${vol}`) : /^\[DSP\]/m.test(text) ? text.replace(/^\[DSP\]/m, `[DSP]\nVolume = ${vol}`) : `${text}\n[DSP]\nVolume = ${vol}\n`);
   }
 }
-function writeGalaxy2({ root, disc, files, stage, scenario, lives }) {
+function writeGalaxy2({ root, disc, files, stage, scenario, lives, memory = [] }) {
   const { startPatch, discId } = require('./galaxy2-start'), folder = path.join(root, 'level');
   if (!disc || !fs.existsSync(disc)) throw new Error('Set galaxy2Disc in .local/settings.json to your own Super Mario Galaxy 2 disc image (USA).');
   const id = discId(disc);
@@ -179,7 +179,7 @@ function writeGalaxy2({ root, disc, files, stage, scenario, lives }) {
   try { fs.rmSync(folder, { recursive: true, force: true }); } catch (_) { throw new Error('The game is still open. Close Dolphin, then play again.'); }
   fs.mkdirSync(folder, { recursive: true });
   putFiles(folder, files);
-  fs.writeFileSync(path.join(folder, 'level.xml'), galaxy2Patch({ files, memory: startPatch({ stage, scenario, lives }) }));
+  fs.writeFileSync(path.join(folder, 'level.xml'), galaxy2Patch({ files, memory: [...startPatch({ stage, scenario, lives }), ...memory] }));
   return descriptor(folder, disc);
 }
 async function playGalaxy2({ dolphin, owner, root, volume = 100, ...level }) {

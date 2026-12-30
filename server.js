@@ -198,8 +198,8 @@ function createApp(config) {
       }
       if (g === 'galaxy2') {
         const files = lib(g).discFiles(made);
-        if (!files.size) throw new Error('This level changes nothing yet.');
-        const at = free(n => path.join(exports, `${modId(project.name)}${n}`)), patch = dolphin.exportRiivolution({ folder: at, id: path.basename(at), name: project.name, files });
+        if (!files.size && !lib(g).memory([made]).length) throw new Error('This level changes nothing yet.');
+        const at = free(n => path.join(exports, `${modId(project.name)}${n}`)), patch = dolphin.exportRiivolution({ folder: at, id: path.basename(at), name: project.name, files, memory: lib(g).memory([made]) });
         return { file: at, message: `Exported ${at} (${files.size} files). Copy what is in it to Load/Riivolution in Dolphin's folder, then right-click the game > Start with Riivolution Patches (${path.basename(patch)}). It holds files of your disc: keep it to yourself.${leftOut(lib(g).leftOut(made))}` };
       }
       const { name, data } = lib(g).file(made, kind), dir = free(n => path.join(exports, `${slug(project.name)}${n}`));
@@ -235,7 +235,7 @@ function createApp(config) {
       if (!galaxy.isGalaxy(project.base)) throw new Error('A zone is part of a galaxy: open the galaxy it is in to play it.');
       if (g === 'galaxy2') {
         if (/^(FileSelect|WorldMap08Galaxy)$/.test(project.base)) throw new Error(`${project.base} cannot be played: ${project.base === 'FileSelect' ? 'it is the file screen, not a galaxy' : 'it is a leftover the game never opens, and closes in it'}.`);
-        const started = await dolphin.playGalaxy2({ dolphin: config.dolphin, owner: config.dolphinFolder, root: path.join(config.home, 'play-galaxy2'), disc: config.galaxy2Disc, volume: prefs.galaxy2.volume, stage: project.base, scenario: star, lives: project.lives, files: galaxy.discFiles(project) });
+        const started = await dolphin.playGalaxy2({ dolphin: config.dolphin, owner: config.dolphinFolder, root: path.join(config.home, 'play-galaxy2'), disc: config.galaxy2Disc, volume: prefs.galaxy2.volume, stage: project.base, scenario: star, lives: project.lives, files: galaxy.discFiles(project), memory: galaxy.memory([project]) });
         return { ...started, message: started.message + leftOut(galaxy.leftOut(project)) };
       }
       const started = await play({ id: modId(project.name), install: config.nebulaInstall, pak: config.nebulaPak, importer: path.join(config.home, 'importer.exe'), library: config.library, root: path.join(config.home, 'play'), build: folder => galaxy.buildMod(project, folder, { code, evalMode: Boolean(evalMode), play: { stage: project.base, scenario: star, character } }) });

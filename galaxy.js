@@ -270,7 +270,7 @@ class Galaxy {
   properties(id) {
     const { row, columns, file, path: gamePath } = this.row(id), args = this.facts.objects[String(row.name || '').toLowerCase()]?.args || {}, key = this.keyOf(gamePath);
     return { path: gamePath, file, columns: columns.filter(c => !/^(pos|dir|scale|pnt\d)_[xyz]$/.test(c.name)).map(c => ({
-      name: c.name, type: c.type, min: c.min, max: c.max, value: row[c.name], label: args[c.name]?.label || '', fixed: c.name.startsWith('#') || key.includes(c.name) || c.name === 'name' })) };
+      name: c.name, type: c.type, min: c.min, max: c.max, value: row[c.name], label: args[c.name]?.label || '', fixed: c.name.startsWith('#') || key.includes(c.name) || c.name === 'name', link: LINKS.test(c.name) })) };
   }
   keyOf(gamePath) { const at = gamePath.toLowerCase().replace(/\.arc(?=\/)/g, ''); return this.keyRules.find(([test]) => test.test(at))?.[1] || ['#']; }
 
@@ -843,8 +843,8 @@ class Galaxy {
     const write = (file, data) => { const at = path.join(folder, file); fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, data); };
     const lives = Number.isInteger(project.lives) && project.lives >= 1 && project.lives <= 99 ? project.lives : 0;
     const retry = Boolean(project.retry);
-    const needsCode = Boolean(numbers.length || luigi.length || songs.length || play || lives || retry);
-    if (needsCode && !fs.existsSync(code)) throw new Error('Mario\'s physics, music and Play need the editor\'s game code: run build-mod.bat once.');
+    const needsCode = Boolean(numbers.length || luigi.length || songs.length || play || lives || retry || project.skipIntro);
+    if (needsCode && !fs.existsSync(code)) throw new Error('Mario\'s physics, music, the introduction and Play need the editor\'s game code: run build-mod.bat once.');
     write('luma.json', JSON.stringify({ format: '1.0', id, version: '1.0.0', name: project.name, summary: `Changes to ${this.label(project.base)} made in the level editor.`.slice(0, 120), authors: ['level-editor'],
       game: { id: 'RMG', regions: [this.gameId] }, layers: [{ name: 'base' }], ...evalMode && { permissions: [{ name: 'input.inject', why: 'Lets a program on this computer play the level, to evaluate it.' }, { name: 'net.local', why: 'Talks to the level editor on this computer.' }] }, ...needsCode && { code: { platforms: ['windows-x64'] } } }, null, 2));
     fs.mkdirSync(path.join(folder, 'layers/base'), { recursive: true });
@@ -854,7 +854,7 @@ class Galaxy {
     if (Object.keys(lines).length) write('layers/base/merge/MessageData/messages.json', JSON.stringify({ lines }, null, 1));
     if (needsCode) {
       fs.mkdirSync(path.join(folder, 'code/windows-x64'), { recursive: true });
-      write('code/windows-x64/mod.dll', withSettings(fs.readFileSync(code), [...play ? [`stage ${play.stage} ${play.scenario}${play.character === 'Luigi' ? ' Luigi' : ''}`] : [], ...lives ? [`lives ${lives}`] : [], ...retry ? ['retry 1'] : [], ...songs, ...numbers.map(([name, index, value]) => `number ${name} ${index} ${value.toFixed(6)}`), ...luigi.map(([name, index, value]) => `luigi ${name} ${index} ${value.toFixed(6)}`), ''].join('\n')));
+      write('code/windows-x64/mod.dll', withSettings(fs.readFileSync(code), [...play ? [`stage ${play.stage} ${play.scenario}${play.character === 'Luigi' ? ' Luigi' : ''}`] : [], ...lives ? [`lives ${lives}`] : [], ...retry ? ['retry 1'] : [], ...project.skipIntro ? [`skipintro ${project.base}`] : [], ...songs, ...numbers.map(([name, index, value]) => `number ${name} ${index} ${value.toFixed(6)}`), ...luigi.map(([name, index, value]) => `luigi ${name} ${index} ${value.toFixed(6)}`), ''].join('\n')));
     }
     return { id, folder, tables: Object.keys(patches).length, numbers: numbers.length + luigi.length, left: this.leftOut(project) };
   }
@@ -915,6 +915,11 @@ function withSettings(library, text) {
   bytes.copy(library, start + 16);
   return library;
 }
+// The settings a mod's code carries, as they were written.
+function settingsOf(library) {
+  const start = library.indexOf('@LEVEL-SETTINGS\0');
+  return start < 0 ? '' : library.toString('ascii', start + 16, library.indexOf(0, start + 16));
+}
 const modId = name => `level-${String(name).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'edit'}`;
 
 // Builds a translucent 3D primitive mesh (unit extent 1000, scaled by object transform) for gravity/area/camera volumes.
@@ -948,4 +953,4 @@ function volumeMesh(role, shape = 'cube', centered = false) {
   return m.build();
 }
 
-module.exports = { Galaxy, modId, patched, volumeMesh, humanize, PLACED };
+module.exports = { Galaxy, withSettings, settingsOf, modId, patched, volumeMesh, humanize, PLACED };

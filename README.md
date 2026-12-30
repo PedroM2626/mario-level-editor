@@ -14,6 +14,8 @@ Open it with `level-editor.bat`, or `node server.js` and http://127.0.0.1:8770 (
 | --- | --- |
 | Searchable stage selector across all worlds and games | Toolbar > Search stage |
 | Stage background / skybox switcher (Galaxy 1+2, SM64, SM64 DS; Sunshine uses Sun lighting), starting lives (1–99, game default 4), and Return to stage on Game Over | Stage inspector > Stage rules & background |
+| Skip the introduction of a stage, the flight of the camera and the player's arrival (Galaxy 1+2) | Stage inspector > Stage rules & background |
+| Slow-motion button (Galaxy 2): only what has its number, or the whole map, at a speed of your choice | Inspector of a Hip Drop Timer Switch |
 | Position, turn (3-axis X/Y/Z 3D gizmo) and scale of objects, map parts, planets, areas, cameras' cubes, gravity, starts, zones | 3D view and inspector |
 | Rail points | 3D view, after Show > Rail points |
 | Objects removed, duplicated, or added (into the stage or any of its zones) from 1,264 kinds of Galaxy, or 1,171 of Galaxy 2 | Catalog & Inspector > Part of the zone |
@@ -80,6 +82,12 @@ its own files (`galaxy2Files`) and played by its own engine, so everything in it
   **holds files of your disc: keep it to yourself**.
 - Physics and speeds has Mario's and Luigi's numbers, apart, up to the swimming ones: past them Galaxy 2's table is
   laid out in a way that was not worked out.
+- **Slow motion**: the Hip Drop Timer Switch turns a switch on for some seconds. What has that number in "Slow motion:
+  switch" (`SW_PARAM`) goes at "Slow motion: speed" (`ParamScale`) meanwhile; the game knows this for moving platforms and a
+  few obstacles only, and only they show the two fields. With "Changes the speed of: the whole map", the button and the
+  stage's own slow-motion buttons act on every moving platform, and a few lines of code give every enemy fewer or more
+  turns, from 0.05 to 5 times. The player, characters, coins and what is neither platform nor enemy keep their speed.
+  Above 1, so do enemies in a stage with Dino Packun, whose tail stops the game when it is hurried.
 - Not here: Live, texts, music, models of your own (`.glb`), Return to stage on Game Over, and playing as Luigi.
 - Levels made when Galaxy 2 stages ran in Galaxy 1's engine (their base is called `G2…`) do not open: make them again here.
 

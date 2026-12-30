@@ -258,6 +258,37 @@ test('Galaxy 2: the start code asks for the stage, and the patch names what it c
   assert.match(xml, /<file disc="\/StageData\/A\/AMap\.arc" external="\/lv\/StageData\/A\/AMap\.arc"\/>/); assert.match(xml, /A &#38; B/); assert.match(xml, /offset="0x804B6C50" value="4BB4ABB1" original="4800E051"/i);
 });
 
+test('Galaxy 2: a button for the whole map gives its switch to what can be slowed, and leaves what was set by hand', () => {
+  const rows = { btn: { name: 'HipDropTimerSwitch', SW_A: 1003, Obj_arg2: -1 }, own: { name: 'HipDropTimerSwitch', SW_A: 9, Obj_arg2: 2 }, plate: { name: 'Plate', SW_PARAM: -1, ParamScale: 1 }, slow: { name: 'Plate', SW_PARAM: 9, ParamScale: 0.4 },
+    hand: { name: 'Plate', SW_PARAM: -1, ParamScale: 1 }, thwomp: { name: 'Dossun', SW_PARAM: 9, ParamScale: 0.2 }, goomba: { name: 'Kuribo', SW_PARAM: -1, ParamScale: 1 }, other: { name: 'Plate', SW_PARAM: 44, ParamScale: 0.5 } };
+  const table = name => name === 'Plate' ? 'mappartsinfo' : 'objinfo', id = key => `Zone|jmp/placement/common/${table(rows[key].name)}|${key}`;
+  const g = Object.assign(Object.create(Galaxy2.prototype), { facts: { objects: {} }, zones: () => [{ name: 'Home' }, { name: 'Zone' }], placed: zone => zone === 'Zone' ? Object.keys(rows).filter(k => k !== 'btn').map(k => ({ id: id(k), row: rows[k], table: table(rows[k].name) })) : [],
+    row: at => ({ row: rows[at.split('|')[2]], file: at.split('|')[1], scene: 'Zone' }) });
+  const level = { base: 'Home', edits: { [id('hand')]: { values: { SW_PARAM: 1126 } } }, added: [{ uid: 'new', source: { id: id('btn'), fresh: true } }], tempo: { buttons: ['new', 'gone|x|1'], speed: 0.5 } };
+  assert.strictEqual(g.withTempo({ ...level, tempo: undefined }).edits, level.edits);
+  const out = g.withTempo(level), of = key => out.edits[id(key)]?.values;
+  assert.deepStrictEqual(out.added[0].values, { SW_A: 1123, Obj_arg2: 2 });  // 1126 is taken by hand
+  assert.deepStrictEqual([of('plate'), of('slow'), of('hand'), of('own')], [{ SW_PARAM: 1123, ParamScale: 0.5 }, { SW_PARAM: 1123, ParamScale: 0.5 }, { SW_PARAM: 1126 }, { SW_A: 1123 }]);
+  assert.deepStrictEqual([of('thwomp'), of('goomba'), of('other')], [{ SW_PARAM: -1 }, undefined, undefined]);  // enemies are slowed by the code: not twice
+  assert.deepStrictEqual(level.added[0].values, undefined);
+  assert.throws(() => g.tempo({ ...level, tempo: { buttons: ['new'], speed: 9 } }), /0\.05 to 5/);
+  rows.dino = { name: 'DinoPackunVs2' };
+  assert.deepStrictEqual([0.5, 3].map(speed => g.tempo({ ...level, tempo: { buttons: ['new'], speed } }).enemies), [0.5, 1]);  // his tail stops the game when hurried
+  assert.notStrictEqual(g.tempo(level, 1).number, g.tempo(level, 0).number);
+});
+
+test('Galaxy 2: the code for the speed of the map and for the introduction stays in its own memory', () => {
+  assert.deepStrictEqual([start2.tempoPatch([]), start2.introPatch([])], [[], []]);
+  const tempo = start2.tempoPatch(Array.from({ length: 40 }, (_, i) => ({ number: 1000 + i, speed: 0.2 }))), intro = start2.introPatch(['HomeGalaxy', 'HomeGalaxy', ...Array.from({ length: 39 }, (_, i) => `Stage${i}`)]);
+  const blocks = [...start2.startPatch({ stage: 'HomeGalaxy' }), ...tempo, ...intro].map(m => [m.at, m.at + m.value.length / 2]).sort((a, b) => a[0] - b[0]);
+  blocks.slice(1).forEach(([from], i) => assert.ok(from >= blocks[i][1]));
+  assert.ok(blocks.filter(([at]) => at < 0x80004000).every(([, end]) => end <= 0x80003000));
+  assert.strictEqual(tempo[1].value.slice(0, 40), '0000000000000001000000000000000100003333');
+  assert.strictEqual(Buffer.from(intro[1].value, 'hex').toString('latin1', 0, 10), 'HomeGalaxy');
+  assert.deepStrictEqual(intro.slice(2).map(m => m.was), ['9421FFF0', '9421FFF0']);
+  assert.throws(() => start2.tempoPatch([{ number: 5, speed: 1 }])); assert.throws(() => start2.introPatch(['a b']));
+});
+
 test('Galaxy 2: a player\'s number is written in its own form and within its limits', () => {
   const data = Buffer.alloc(16);
   writeNumber(data, { name: 'a', kind: 'f', at: 0 }, 1, 1.5); writeNumber(data, { name: 'b', kind: 'H', at: 8 }, 0, 65535);

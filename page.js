@@ -13,7 +13,7 @@ const CHANGES = [
   ['model: object.model, note: object.note, transform: t };', 'model: object.model, note: object.note, ...window.smsGalaxy.carried(object, project), transform: t };'],
   // Galaxy's projects have table and physics changes
   ["retextures: {}, wires: [], sun: '' };", "retextures: {}, wires: [], sun: '', ...(/^galaxy/.test(levels.game) ? { game: levels.game, tables: {}, physics: {} } : window.smsGalaxy.plain ? { game: levels.game } : {}) };"],
-  ["project.wires = []; project.sun = '';", "project.wires = []; project.sun = ''; delete project.challenge; delete project.sky; delete project.lives; delete project.retry; if (/^galaxy/.test(levels.game)) { project.tables = {}; project.physics = {}; } else { delete project.tables; delete project.physics; } delete project.physics2; delete project.ownModels;"],
+  ["project.wires = []; project.sun = '';", "project.wires = []; project.sun = ''; delete project.challenge; delete project.sky; delete project.lives; delete project.retry; delete project.skipIntro; delete project.tempo; if (/^galaxy/.test(levels.game)) { project.tables = {}; project.physics = {}; } else { delete project.tables; delete project.physics; } delete project.physics2; delete project.ownModels;"],
   // what the Show menu and the star filter leave out
   ['if (hiddenIds().has(object.id)) return false;', 'if (hiddenIds().has(object.id) || window.smsGalaxy.hides(object)) return false;'],
   ['const every = objects().filter(object => object.transform), all', 'const every = objects().filter(object => object.transform && !window.smsGalaxy.hides(object)), all'],

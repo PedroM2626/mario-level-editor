@@ -41,6 +41,16 @@ function writeNumber(data, { name, kind, at }, index, value) {
   if (kind === 'f') data.writeFloatBE(value, to); else if (kind === 'i') data.writeInt32BE(value, to); else if (kind === 'h') data.writeInt16BE(value, to); else if (kind === 'H') data.writeUInt16BE(value, to); else data[to] = value;
 }
 
+// The button one pounds, for some seconds on. The game slows down what has its number in SW_PARAM, to ParamScale: only
+// moving platforms and these kinds look at them (found in the program; the enemies among them have turns of their own).
+const BUTTON = 'HipDropTimerSwitch';
+const SLOWED = /^(WaterPressure|FirePressure|FirePressureRadiate|GCaptureTarget)$/, SLOWED_ENEMIES = /^(Birikyu|BirikyuWithFace|Dossun|Onimasu|OnimasuJump|OnimasuPivot|Peto|JumpBeamer|JumpEmitter)$/;
+// Switches of a whole galaxy (1000 to 1127) that no stage of the disc has anywhere.
+const UNUSED = [1126, 1123, 1122, 1118, 1117, 1116, 1113, 1109, 1104, 1098, 1097, 1095, 1094, 1093, 1091, 1089, 1086, 1084, 1083, 1082, 1081, 1078, 1076, 1074, 1073, 1069, 1068, 1064, 1059, 1057, 1056, 1054, 1053, 1049, 1048, 1047, 1046, 1045, 1043, 1038];
+const LINK = /^SW_/;
+// Its tail is a chain that flies apart, and stops the game, when it takes two turns in one frame.
+const CHAINED = /^DinoPackun(Vs\d|Baby)$/;
+
 class Galaxy2 extends Galaxy {
   get game() { return 'galaxy2'; }
   get discId() { return 'SB4E01'; }
@@ -86,6 +96,75 @@ class Galaxy2 extends Galaxy {
   // Texts, songs and models of the player's own go through Nebula, which runs Galaxy 1 only.
   texts() { return new Map(); }
   ownTable() { return null; }
+
+  // --- Slow motion ---
+  slowed(row, table) {
+    if (!('SW_PARAM' in row && 'ParamScale' in row)) return '';
+    const type = this.facts.objects[String(row.name || '').toLowerCase()]?.class || row.name;
+    return SLOWED_ENEMIES.test(type) ? 'enemy' : table === 'mappartsinfo' || SLOWED.test(type) ? 'thing' : '';
+  }
+  properties(id) {
+    const out = super.properties(id), { row, file } = this.row(id), table = file.split('/').pop();
+    const say = (name, label, help) => { const c = out.columns.find(c => c.name === name); if (c) Object.assign(c, { label, help, main: true }); };
+    if (row.name === BUTTON) {
+      out.button = true;
+      say('Obj_arg0', 'Time it stays on', 'In frames: 60 are one second');
+      say('Obj_arg1', 'Ticking sound', 'Which of its sounds; -1 is the usual one');
+      say('Obj_arg2', 'Look of the screen', '2 is the grey of slow motion; -1 changes nothing');
+      say('SW_A', 'Switch it turns on', 'Give this number to whatever should answer to the button. Below 1000 it holds in its zone, from 1000 on in the whole galaxy');
+    } else if (this.slowed(row, table)) {
+      say('SW_PARAM', 'Slow motion: switch', 'The number the button turns on ("Switch it turns on"). -1: never slowed');
+      say('ParamScale', 'Slow motion: speed', 'Its speed while that switch is on: 0.2 is a fifth, 2 is twice as fast');
+    }
+    return out;
+  }
+  // The buttons that change the speed of the whole map, and what that asks of the level: null, or { number, speed, enemies (their speed), buttons }.
+  // slot: which of the free switches, for several levels in one pack.
+  tempo(project, slot = 0) {
+    const { buttons = [], speed = 0.2 } = project.tempo || {}, added = new Map((project.added || []).map(a => [a.uid, a]));
+    const there = [...new Set(buttons)].filter(id => added.has(id) ? this.row(added.get(id).source.id).row.name === BUTTON : this.zones(project.base).some(z => z.name === String(id).split('|')[0]) && !project.edits?.[id]?.removed && this.row(id).row.name === BUTTON);
+    if (!there.length) return null;
+    if (!Number.isFinite(speed) || speed < 0.05 || speed > 5) throw new Error('The speed of the map goes from 0.05 to 5.');
+    const taken = new Set([...Object.values(project.edits || {}), ...(project.added || [])].flatMap(({ values }) => Object.entries(values || {}).filter(([name]) => LINK.test(name)).map(([, value]) => value)));
+    const number = 1000 + (UNUSED.map(n => n - 1000).filter(n => !taken.has(n + 1000))[slot] ?? NaN);
+    if (!number) throw new Error('No switch is left for the speed of the map.');
+    const chained = speed > 1 && (this.zones(project.base).some(z => this.placed(z.name).some(o => CHAINED.test(o.row.name) && !project.edits?.[o.id]?.removed)) || [...added.values()].some(a => CHAINED.test(this.row(a.source.id).row.name)));
+    return { number, speed, enemies: chained ? 1 : speed, buttons: there };
+  }
+  // The same level with the numbers written in: the button gets a switch of the whole galaxy, and what can be slowed follows it.
+  // The stage's own slow motion joins in: what its buttons slowed, and those buttons. What was given a number by hand stays as it is.
+  withTempo(project, slot) {
+    const tempo = this.tempo(project, slot);
+    if (!tempo) return project;
+    const out = { ...project, edits: { ...project.edits }, added: (project.added || []).map(a => ({ ...a })) }, chosen = new Set(tempo.buttons), added = new Map(out.added.map(a => [a.uid, a]));
+    const key = (zone, n) => n >= 1000 ? `|${n}` : `${zone}|${n}`, zoneOf = a => a.zone || project.base;
+    const now = (a, row, name) => a.values?.[name] ?? (LINK.test(name) && this.isBare(a, zoneOf(a)) ? -1 : row[name]);
+    const things = [];
+    for (const zone of new Set(this.zones(project.base).map(z => z.name))) for (const item of this.placed(zone)) {
+      const edit = out.edits[item.id];
+      if (item.table === 'rail' || edit?.removed) continue;
+      things.push({ id: item.id, zone, row: item.row, table: item.table, own: edit?.values || {}, now: name => edit?.values?.[name] ?? item.row[name], put: values => { out.edits[item.id] = { ...edit, values: { ...edit?.values, ...values } }; } });
+    }
+    for (const a of added.values()) { const { row, file } = this.row(a.source.id); things.push({ id: a.uid, zone: zoneOf(a), row, table: file.split('/').pop(), own: a.values || {}, now: name => now(a, row, name), put: values => { a.values = { ...a.values, ...values }; } }); }
+    const kinds = new Map(things.filter(t => !('SW_PARAM' in t.own)).map(t => [t, this.slowed(t.row, t.table)]).filter(([, kind]) => kind));
+    const before = new Set([...kinds.keys()].filter(t => t.now('SW_PARAM') >= 0).map(t => key(t.zone, t.now('SW_PARAM')))), old = new Set();
+    for (const t of things) if (t.row.name === BUTTON && (chosen.has(t.id) || before.has(key(t.zone, t.now('SW_A'))))) {
+      if (t.now('SW_A') >= 0) old.add(key(t.zone, t.now('SW_A')));
+      t.put({ SW_A: tempo.number, ...!(t.now('Obj_arg2') >= 0) && !('Obj_arg2' in t.own) && { Obj_arg2: 2 } });
+    }
+    for (const [t, kind] of kinds) {
+      const has = t.now('SW_PARAM');
+      if (has >= 0 && !old.has(key(t.zone, has))) continue;  // it follows something that is not a button
+      if (kind === 'enemy') { if (has >= 0) t.put({ SW_PARAM: -1 }); } else t.put({ SW_PARAM: tempo.number, ParamScale: t.own.ParamScale ?? tempo.speed });
+    }
+    return out;
+  }
+  patches(project) { return super.patches(this.withTempo(project, project.tempoSlot)); }
+  // The words of memory a level needs besides its files, in the game or in an export.
+  memory(projects) {
+    const { tempoPatch, introPatch } = require('./galaxy2-start');
+    return [...tempoPatch(projects.map(p => this.tempo(p, p.tempoSlot ?? 0)).filter(Boolean).map(t => ({ number: t.number, speed: t.enemies }))), ...introPatch(projects.filter(p => p.skipIntro).map(p => p.base))];
+  }
 
   // --- Export ---
   stageName(base) { return { galaxy: base, game: 2 }; }

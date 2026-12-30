@@ -190,6 +190,25 @@
       if (!object.added && !Object.keys(own).length) delete project.edits[object.id];
     });
   }
+  // Galaxy 2's timed button: what it changes is the level's (project.tempo), one speed for every button that has it.
+  function tempoRow(id) {
+    const tempo = editor().project.tempo || {}, on = Boolean(tempo.buttons?.includes(id)), speed = tempo.speed ?? 0.2;
+    const set = change => editor().change('Speed of the map', () => {
+      const project = editor().project, next = { speed, buttons: [...tempo.buttons || []], ...change };
+      if (next.buttons.length) project.tempo = next; else delete project.tempo;
+    });
+    const what = make('select', { className: on ? 'gx-changed' : '' }, new Option('Only what has its number', ''), new Option('The whole map', 'map'));
+    what.value = on ? 'map' : '';
+    what.addEventListener('change', () => set({ buttons: [...(tempo.buttons || []).filter(b => b !== id), ...what.value ? [id] : []] }));
+    const box = make('div', { className: 'gx-tempo' }, make('label', { className: 'gx-row', title: 'What goes slower, or faster, while the button is down' }, make('span', { textContent: 'Changes the speed of' }), what));
+    if (!on) return box;
+    const number = make('input', { value: String(speed), inputMode: 'decimal', spellcheck: false, className: speed !== 0.2 ? 'gx-changed' : '' });
+    number.addEventListener('keydown', event => event.stopPropagation());
+    number.addEventListener('change', () => { const v = Number(number.value.replace(',', '.')); if (!Number.isFinite(v) || v < 0.05 || v > 5) { editor().flash('The speed of the map goes from 0.05 to 5.', true); number.value = String(speed); return; } set({ speed: v }); });
+    box.append(make('label', { className: 'gx-row', title: '0.2 is a fifth of the usual speed, 1 the usual, 2 twice as fast. From 0.05 to 5' }, make('span', { textContent: 'Speed of the map (×)' }), number),
+      make('p', { className: 'helper', textContent: 'Moving platforms and enemies take this speed while the button is down. The player, characters, coins and other things keep theirs. The button gets a switch of its own, and the stage\'s own slow-motion buttons do the same as this one. Above 1, enemies keep their speed where Dino Packun is: his tail would stop the game.' }));
+    return box;
+  }
   async function renderProperties() {
     const box = $('gx-properties'), object = editor()?.selected, many = object ? editor().selection : [];
     if (many.length > 1) return renderGroup(many);
@@ -199,9 +218,12 @@
     try { [info, moving] = await Promise.all([properties(id), plain ? movementOf(id) : moving]); } catch (error) { if (shownFor === token) box.replaceChildren(make('p', { className: 'helper', textContent: error.message })); return; }
     if (shownFor !== token || box.contains(document.activeElement) && document.activeElement !== document.body && box.dataset.id === object.id && !box.querySelector('input:focus')) return;
     const values = (object.added ? object.values : editor().project.edits[object.id]?.values) || {};
+    // What a new object had for a link in its own stage is taken away when the level is written, so it is not shown.
+    const bare = galaxy && object.added && (object.source.fresh || object.source.scene !== (object.zone || editor().project.base));
+    if (bare) info = { ...info, columns: info.columns.map(c => c.link && typeof c.value === 'number' ? { ...c, value: -1 } : c) };
     const row = column => {
       const now = values[column.name] ?? column.value, title = column.label ? `${column.label}` : column.name.replace(/^Obj_arg/, 'Argument ');
-      const label = make('label', { className: 'gx-row', title: `${column.name} (${column.type})${column.value !== now ? `, was ${column.value}` : ''}` }, make('span', { textContent: title }));
+      const label = make('label', { className: 'gx-row', title: `${column.help ? `${column.help}. ` : ''}${column.name} (${column.type})${column.value !== now ? `, was ${column.value}` : ''}` }, make('span', { textContent: title }));
       if (column.label) label.firstChild.append(make('small', { textContent: ` ${column.name}` }));
       const field = input(now, column, now !== column.value, next => setProperty(object, column.name, next, column.value));
       field.disabled = column.fixed;
@@ -225,7 +247,7 @@
       if (!column.fixed && column.type !== 'text') label.append(dice(object.id, column, now));
       return label;
     };
-    const args = info.columns.filter(c => /^Obj_arg/.test(c.name)), others = info.columns.filter(c => !/^Obj_arg/.test(c.name));
+    const args = info.columns.filter(c => /^Obj_arg/.test(c.name)), main = info.columns.filter(c => c.main && !/^Obj_arg/.test(c.name)), others = info.columns.filter(c => !/^Obj_arg/.test(c.name) && !c.main);
     const named = args.filter(c => c.label || (values[c.name] ?? c.value) !== -1), spare = args.filter(c => !named.includes(c));
     const more = (label, list) => { const d = make('details', {}, make('summary', { textContent: `${label} (${list.length})` }), ...list.map(row)); d.open = list.some(c => c.name in values); return list.length ? [d] : []; };
     const wasOpen = [...box.querySelectorAll('details')].map(d => d.open), same = box.dataset.id === object.id;
@@ -272,7 +294,7 @@
       railActions.push(mkRail);
     }
     box.replaceChildren(...moving.fields.length || railActions.length ? [make('h3', { textContent: 'Movement' }), ...moving.fields.map(f => movementRow(f, object)), ...railActions, ...moving.notes.map(text => make('p', { className: 'helper', textContent: text }))] : [],
-      make('h3', { textContent: 'Properties' }), ...alike > 1 ? [all] : [], lockRow([object.id]), ...into ? [make('label', { className: 'gx-row' }, make('span', { textContent: 'Part of the zone' }), into)] : [], ...named.map(row), ...window.sms.game === 'galaxy' && object.model && !object.model.startsWith('vol|') && !object.fixed ? [make('details', { open: Boolean(editor().project.ownModels?.[object.name || object.type]) }, make('summary', { textContent: 'A model of your own' }), ...modelRows(object))] : [], ...more('Switches, links and the rest', others), ...more('Unused arguments', spare));
+      make('h3', { textContent: 'Properties' }), ...alike > 1 ? [all] : [], lockRow([object.id]), ...into ? [make('label', { className: 'gx-row' }, make('span', { textContent: 'Part of the zone' }), into)] : [], ...info.button ? [tempoRow(object.id)] : [], ...named.map(row), ...main.filter(c => !(info.button && editor().project.tempo?.buttons?.includes(object.id))).map(row), ...window.sms.game === 'galaxy' && object.model && !object.model.startsWith('vol|') && !object.fixed ? [make('details', { open: Boolean(editor().project.ownModels?.[object.name || object.type]) }, make('summary', { textContent: 'A model of your own' }), ...modelRows(object))] : [], ...more('Switches, links and the rest', others), ...more('Unused arguments', spare));
     if (same) box.querySelectorAll('details').forEach((d, i) => { d.open ||= wasOpen[i]; });
   }
 
@@ -544,6 +566,11 @@
     const retryCheck = make('input', { type: 'checkbox', checked: Boolean(project.retry) });
     retryCheck.addEventListener('change', () => editor().change('Retry on Game Over', () => { if (retryCheck.checked) editor().project.retry = true; else delete editor().project.retry; }));
     if (window.sms.game !== 'galaxy2') rows.push(make('label', { className: 'world-check', title: 'When you run out of lives, return straight to this stage with fresh lives' }, retryCheck, make('span', { textContent: 'Return to stage on Game Over' })));
+    if (galaxy) {
+      const introCheck = make('input', { type: 'checkbox', checked: Boolean(project.skipIntro) });
+      introCheck.addEventListener('change', () => editor().change('Skip the introduction', () => { if (introCheck.checked) editor().project.skipIntro = true; else delete editor().project.skipIntro; }));
+      rows.push(make('label', { className: 'world-check', title: 'The stage begins at once, as when you try again: no flight of the camera, no arrival of the player' }, introCheck, make('span', { textContent: 'Skip the introduction of the stage' })));
+    }
     if (window.sms.game === 'sm64' || window.sms.game === 'sm64ds') {
       const capsCheck = make('input', { type: 'checkbox', checked: Boolean(project.unlockCaps) });
       capsCheck.addEventListener('change', () => editor().change('Unlock power-up boxes', () => { if (capsCheck.checked) editor().project.unlockCaps = true; else delete editor().project.unlockCaps; }));

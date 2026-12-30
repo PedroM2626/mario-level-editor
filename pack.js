@@ -3,7 +3,7 @@
 // Merges multiple edited stage projects into a single Nebula mod, sm64coopdx Lua pack,
 // patched ROM (best-effort per stage), or Sunshine .szs bundle.
 const fs = require('fs'), path = require('path');
-const { modId } = require('./galaxy');
+const { modId, withSettings, settingsOf } = require('./galaxy');
 const { luaPack } = require('./sm64-coop');
 
 const slug = name => String(name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'pack';
@@ -27,6 +27,7 @@ function exportGalaxyPack({ projects, lib, outDir, code, name }) {
   let hasCode = false;
 
   fs.mkdirSync(outDir, { recursive: true });
+  const told = new Map();
   const tmpRoot = path.join(outDir, `.tmp-${Date.now()}`);
   try {
     for (const p of projects) {
@@ -89,6 +90,9 @@ function exportGalaxyPack({ projects, lib, outDir, code, name }) {
       if (p.physics) combinedPhysics = { ...combinedPhysics, ...p.physics };
       if (p.physics2) combinedPhysics2 = { ...combinedPhysics2, ...p.physics2 };
       if (built.numbers > 0) hasCode = true;
+      // What the code is told (numbers of the player, music, lives, introductions); where two stages differ, the later one's holds.
+      const dll = path.join(sub, 'code/windows-x64/mod.dll');
+      if (fs.existsSync(dll)) for (const line of settingsOf(fs.readFileSync(dll)).split('\n').filter(Boolean)) { const [kind, ...rest] = line.split(' '); told.set(/^(number|luigi)$/.test(kind) ? `${kind} ${rest[0]} ${rest[1]}` : kind === 'skipintro' ? line : kind, line); }
     }
 
     writeRel(outDir, 'luma.json', JSON.stringify({
@@ -108,7 +112,7 @@ function exportGalaxyPack({ projects, lib, outDir, code, name }) {
     for (const [r, patch] of Object.entries(mergedPatches)) writeRel(outDir, `layers/base/patches/${r}`, JSON.stringify(patch, null, 1));
     for (const [r, data] of mergedFiles) writeRel(outDir, `layers/base/files/${r}`, data);
     if (Object.keys(mergedLines).length) writeRel(outDir, 'layers/base/merge/MessageData/messages.json', JSON.stringify({ lines: mergedLines }, null, 1));
-    if (hasCode && code && fs.existsSync(code)) writeRel(outDir, 'code/windows-x64/mod.dll', fs.readFileSync(code));
+    if (hasCode && code && fs.existsSync(code)) writeRel(outDir, 'code/windows-x64/mod.dll', withSettings(fs.readFileSync(code), [...told.values(), ''].join('\n')));
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
@@ -125,9 +129,10 @@ function exportPack({ game, projects, lib, outDir, code, name, kind = 'default' 
   if (game === 'galaxy2') {
     // Whole files of the disc: where two stages change the same one, the later stage's stays.
     const files = new Map(), conflicts = [];
+    projects = projects.map((project, i) => ({ ...project, tempoSlot: i }));  // each its own switch: the speeds differ
     for (const project of projects) for (const [at, data] of lib.discFiles(project)) { if (files.has(at) && !files.get(at).equals(data)) conflicts.push(at); files.set(at, data); }
     if (!files.size) throw new Error('These levels change nothing yet.');
-    require('./dolphin').exportRiivolution({ folder: outDir, id: path.basename(outDir), name: packName, files });
+    require('./dolphin').exportRiivolution({ folder: outDir, id: path.basename(outDir), name: packName, files, memory: lib.memory(projects) });
     return { folder: outDir, stages: projects.length, files: files.size, conflicts, message: `Exported Galaxy 2 pack ${outDir} (${projects.length} stages, ${files.size} files). It holds files of your disc: keep it to yourself.${conflicts.length ? ` More than one stage changes ${[...new Set(conflicts)].join(', ')}: the last one's is in the pack.` : ''}` };
   }
   fs.mkdirSync(outDir, { recursive: true });

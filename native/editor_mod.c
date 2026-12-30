@@ -39,6 +39,8 @@ static uint8_t mario = 1; /* who plays: Mario, or Luigi */
 static int32_t target_lives = 0; /* 0: game default */
 static int retry_stage = 0, entered_stage = 0, lives_applied = 0;
 static char music_of[64], music_from[64];
+static char no_intro[40][64]; /* stages that begin at once */
+static int no_intros = 0;
 static int phase = 0; /* 0 wait for the title, 1 making a save, 2 loading it, 3 in the stage, 4 nothing to start */
 static uint64_t frames = 0;
 
@@ -330,6 +332,9 @@ static void read_settings(void) {
         } else if (same(kind, "retry")) {
             p = word(p, end, a, sizeof(a));
             retry_stage = (int)number(a) != 0;
+        } else if (same(kind, "skipintro")) {
+            p = word(p, end, a, sizeof(a));
+            if (no_intros < 40) { int i = 0; for (; a[i] && i < 63; i++) no_intro[no_intros][i] = a[i]; no_intro[no_intros++][i] = 0; }
         } else if (same(kind, "number") || same(kind, "luigi")) {
             p = word(p, end, a, sizeof(a));
             p = word(p, end, b, sizeof(b));
@@ -481,6 +486,15 @@ static int32_t on_appear_switch(LumaCall* call, void* user) {
     *(uint8_t*)call->result = 1;
     return 1;
 }
+/* The two questions of a stage that begins, both "no" when one tries again: the flight of the camera, the player's arrival. */
+static int32_t on_intro(LumaCall* call, void* user) {
+    const char* now = 0;
+    (void)user;
+    if (!no_intros || !fn_stage_name) return 0;
+    fn_stage_name->invoke(0, &now);
+    for (int i = 0; now && i < no_intros; i++) if (same(now, no_intro[i])) { *(uint8_t*)call->result = 0; return 1; }
+    return 0;
+}
 static int32_t on_find_watcher(LumaCall* call, void* user) {
     (void)user;
     if (*(void**)call->args[1]) return 0;
@@ -556,6 +570,8 @@ static const LumaImport imports[] = {
     LUMA_HOOK_ON("SwitchWatcherHolder::findSwitchWatcher", "SwitchWatcher *(const StageSwitchCtrl *)", LUMA_BEFORE, on_find_watcher),
     LUMA_HOOK_ON("MR::startStageBGMFromStageName", "SoundHandle *(const char *, const char *, s32)", LUMA_BEFORE, on_music),
     LUMA_HOOK_ON("ChangeBgmCube::movement", "void()", LUMA_BEFORE, on_music_place),
+    LUMA_HOOK_ON("GameScene::isValidScenarioOpeningCamera", "bool() const", LUMA_BEFORE, on_intro),
+    LUMA_HOOK_ON("MR::isBeginScenarioStarter", "bool()", LUMA_BEFORE, on_intro),
     LUMA_HOOK_ON("GameSystem::update", "void()", LUMA_AFTER, on_frame),
     LUMA_HOOK_ON("RailRider::move", "void()", LUMA_BEFORE, on_rail_move),
     LUMA_HOOK_ON("MR::getJapaneseObjectName", "const char *(const char *)", LUMA_BEFORE, on_object),
