@@ -460,12 +460,18 @@ test('validator: detects Galaxy orphan switch & missing rail, SM64 s16 OOB, DS o
       zones: [{ name: 'Z1' }],
       objects: [
         { id: 'o1', label: 'Door', table: 'objinfo', zoneName: 'Z1', name: 'Door', model: 'obj', transform: { position: [0, 0, 0], scale: [1, 1, 1] }, row: { SW_APPEAR: 5, CommonPath_ID: 42 } },
+        { id: 'o2', label: 'Button', table: 'objinfo', zoneName: 'Z1', name: 'Button', model: 'obj', transform: { position: [0, 0, 0], scale: [1, 1, 1] }, row: { SW_A: 7 } },
+        { id: 'o3', label: 'Lift', table: 'objinfo', zoneName: 'Z1', name: 'Lift', model: 'obj', transform: { position: [0, 0, 0], scale: [1, 1, 1] }, row: { SW_APPEAR: 7 } },
       ],
     }),
     rails: () => new Map(),
-    support: () => ({ how: 'same' }),
   };
-  const gxReport = validateStage('galaxy', fakeGx, { base: 'Z1', edits: {}, added: [] });
+  // what the game itself has is not the project's fault, however odd
+  const untouched = validateStage('galaxy', fakeGx, { base: 'Z1', edits: {}, added: [] });
+  assert.deepStrictEqual([untouched.ok, untouched.warnings.length], [true, 0]);
+  // but a switch whose only button was removed is
+  assert.ok(validateStage('galaxy', fakeGx, { base: 'Z1', edits: { o2: { removed: true } }, added: [] }).warnings.some(w => w.code === 'orphan-switch' && w.objectId === 'o3'));
+  const gxReport = validateStage('galaxy', fakeGx, { base: 'Z1', edits: { o1: { values: { SW_APPEAR: 6, CommonPath_ID: 43 } } }, added: [] });
   assert.strictEqual(gxReport.ok, false);
   assert.ok(gxReport.errors.some(e => e.code === 'missing-rail'));
   assert.ok(gxReport.warnings.some(w => w.code === 'orphan-switch'));

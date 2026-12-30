@@ -16,7 +16,7 @@ function settings() {
   const home = LOCAL, file = path.join(home, 'settings.json');
   let saved = {};
   try { saved = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (error) { if (error.code !== 'ENOENT') throw new Error(`${file}: ${error.message}`); }
-  return { home, port: 8770, orbitPath: '', launcher: path.join(LOCAL, 'sms-launcher-src'), galaxyFiles: '', galaxy2Files: '', library: path.join(home, 'library'), sunshineDisc: '', sunshinePort: '', sunshinePortDisc: '', dolphin: '', dolphinFolder: path.join(process.env.APPDATA || home, 'Dolphin Emulator'), sm64Rom: '', sm64Source: '', mupen64plus: '', sm64coopdx: '', sm64dsRom: '', sm64dsPort: '', melonds: '', desmume: '', nebulaSource: path.join(LOCAL, 'nebula-release-src'),
+  return { home, port: 8770, orbitPath: '', launcher: path.join(LOCAL, 'sms-launcher-src'), galaxyFiles: '', galaxy2Files: '', galaxy2Disc: '', library: path.join(home, 'library'), sunshineDisc: '', sunshinePort: '', sunshinePortDisc: '', dolphin: '', dolphinFolder: path.join(process.env.APPDATA || home, 'Dolphin Emulator'), sm64Rom: '', sm64Source: '', mupen64plus: '', sm64coopdx: '', sm64dsRom: '', sm64dsPort: '', melonds: '', desmume: '', nebulaSource: path.join(LOCAL, 'nebula-release-src'),
     nebulaInstall: path.join(LOCAL, 'nebula-portable/versions/2.0.0'), nebulaPak: path.join(LOCAL, 'nebula-portable/content/game.pak'), ...saved };
 }
 
@@ -29,14 +29,15 @@ function findOrbit(config) {
 const slug = name => String(name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'level';
 const free = make => { for (let n = 1; ; n++) { const at = make(n > 1 ? `-${n}` : ''); if (!fs.existsSync(at)) return at; } };
 
-// What Galaxy 1's engine could not take of a Galaxy 2 stage, in one sentence.
-const leftOut = list => list?.length ? ` Left out, for Galaxy 1's engine has nothing like them: ${list.reduce((n, o) => n + o.count, 0)} objects of ${list.length} kinds (${list.slice(0, 4).map(o => o.name).join(', ')}${list.length > 4 ? '…' : ''}).` : '';
+// The added objects a level goes without, in one sentence.
+const leftOut = list => list?.length ? ` Left out, for the game closes when they are added: ${list.reduce((n, o) => n + o.count, 0)} object(s) of ${list.length} kind(s) (${list.slice(0, 4).map(o => o.name).join(', ')}${list.length > 4 ? '…' : ''}).` : '';
 
 // The games' libraries, each opened when it is first asked for.
 function createLibrary(config) {
   const games = {}, cache = path.join(config.home, 'cache'), own = new Own({ folder: path.join(config.home, 'own'), launcher: config.launcher });
   const open = {
-    galaxy: () => { if (!config.galaxyFiles) throw new Error('Set galaxyFiles in .local/settings.json to the folder with the extracted StageData and ObjectData.'); return new Galaxy({ launcher: config.launcher, files: config.galaxyFiles, files2: config.galaxy2Files, nebulaSource: config.nebulaSource, nebulaInstall: config.nebulaInstall, nebulaPak: config.nebulaPak, cache }); },
+    galaxy: () => { if (!config.galaxyFiles) throw new Error('Set galaxyFiles in .local/settings.json to the folder with the extracted StageData and ObjectData.'); return new Galaxy({ launcher: config.launcher, files: config.galaxyFiles, nebulaSource: config.nebulaSource, nebulaInstall: config.nebulaInstall, nebulaPak: config.nebulaPak, cache }); },
+    galaxy2: () => { if (!config.galaxy2Files) throw new Error('Set galaxy2Files in .local/settings.json to the folder with the extracted StageData and ObjectData of Galaxy 2.'); const { Galaxy2 } = require('./galaxy2'); return new Galaxy2({ launcher: config.launcher, files: config.galaxy2Files, nebulaSource: config.nebulaSource, nebulaInstall: config.nebulaInstall, cache: path.join(cache, 'galaxy2') }); },
     sunshine: () => { if (!config.sunshineDisc) throw new Error('Set sunshineDisc in .local/settings.json to your Super Mario Sunshine disc image.'); const { Sunshine } = require('./sunshine'); fs.mkdirSync(cache, { recursive: true }); return new Sunshine({ launcher: config.launcher, disc: config.sunshineDisc, cache }); },
     sm64: () => { if (!config.sm64Rom) throw new Error('Set sm64Rom in .local/settings.json to your own Super Mario 64 ROM.'); const { Sm64 } = require('./sm64'); return new Sm64({ rom: config.sm64Rom, source: config.sm64Source, own }); },
     sm64ds: () => { if (!config.sm64dsRom) throw new Error('Set sm64dsRom in .local/settings.json to your own Super Mario 64 DS ROM.'); const { Sm64ds } = require('./sm64ds'); return new Sm64ds({ rom: config.sm64dsRom }); },
@@ -45,7 +46,7 @@ function createLibrary(config) {
 }
 function checked(lib, game, input) {
   if (!input || input.format !== 'sms-world') throw new Error('This is not a level of this editor.');
-  if ((input.game || 'sunshine') !== game) throw new Error(`This level is for Super Mario ${{ galaxy: 'Galaxy', sm64: '64', sm64ds: '64 DS' }[input.game] || 'Sunshine'}.`);
+  if ((input.game || 'sunshine') !== game) throw new Error(`This level is for Super Mario ${{ galaxy: 'Galaxy', galaxy2: 'Galaxy 2', sm64: '64', sm64ds: '64 DS' }[input.game] || 'Sunshine'}.`);
   const kept = challenge.clean(input.challenge), { challenge: _, ...rest } = input;
   if (game === 'sunshine') return { ...lib.clean(rest), ...kept && { challenge: kept } };
   lib.known(input.base);
@@ -58,12 +59,13 @@ function createApp(config) {
   const levelsDir = game => path.join(config.home, 'levels', game);
   const levelFile = (game, file) => { const at = path.resolve(String(file || '')); if (path.dirname(at) !== path.resolve(levelsDir(game)) || !at.endsWith('.json')) throw new Error('That level is not in the editor\'s folder.'); return at; };
   const check = (game, input) => checked(lib(game), game, input);
-  const DEFAULT_PREFS = { retryDefault: false, lives: { galaxy: 4, sunshine: 4, sm64: 4, sm64ds: 4 }, sunshine: { engine: 'native', frameRate: 60, fps60: true, volume: 100 }, sm64: { engine: 'coopdx', volume: 100, resolution: '960x720' }, sm64ds: { engine: 'melonds', volume: 100, overclock: 300, renderer: 0, scale: 3, betterPolygons: false, screenFilter: false, logic60: false } };
+  const DEFAULT_PREFS = { retryDefault: false, galaxy2: { volume: 100 }, lives: { galaxy: 4, galaxy2: 4, sunshine: 4, sm64: 4, sm64ds: 4 }, sunshine: { engine: 'native', frameRate: 60, fps60: true, volume: 100 }, sm64: { engine: 'coopdx', volume: 100, resolution: '960x720' }, sm64ds: { engine: 'melonds', volume: 100, overclock: 300, renderer: 0, scale: 3, betterPolygons: false, screenFilter: false, logic60: false } };
   const loadPrefs = () => {
     const p = config.prefs || {};
     return {
       retryDefault: Boolean(p.retryDefault),
       lives: { ...DEFAULT_PREFS.lives, ...p.lives },
+      galaxy2: { ...DEFAULT_PREFS.galaxy2, ...p.galaxy2 },
       sunshine: { ...DEFAULT_PREFS.sunshine, ...p.sunshine },
       sm64: { ...DEFAULT_PREFS.sm64, ...p.sm64 },
       sm64ds: { ...DEFAULT_PREFS.sm64ds, ...p.sm64ds },
@@ -76,7 +78,8 @@ function createApp(config) {
     const cleanNum = (v, min, max, fallback) => Number.isFinite(Number(v)) ? Math.max(min, Math.min(max, Math.round(Number(v)))) : fallback;
     const clean = {
       retryDefault: Boolean(next?.retryDefault),
-      lives: Object.fromEntries(['galaxy', 'sunshine', 'sm64', 'sm64ds'].map(g => [g, cleanNum(next?.lives?.[g], 1, 99, 4)])),
+      lives: Object.fromEntries(['galaxy', 'galaxy2', 'sunshine', 'sm64', 'sm64ds'].map(g => [g, cleanNum(next?.lives?.[g], 1, 99, 4)])),
+      galaxy2: { volume: cleanNum(next?.galaxy2?.volume, 0, 100, 100) },
       sunshine: { engine: next?.sunshine?.engine === 'dolphin' ? 'dolphin' : 'native', frameRate: [30, 60, 120].includes(Number(next?.sunshine?.frameRate)) ? Number(next.sunshine.frameRate) : 60, fps60: next?.sunshine?.fps60 !== false, volume: cleanNum(next?.sunshine?.volume, 0, 100, 100) },
       sm64: { engine: next?.sm64?.engine === 'mupen64plus' ? 'mupen64plus' : 'coopdx', volume: cleanNum(next?.sm64?.volume, 0, 100, 100), resolution: /^\d{3,4}x\d{3,4}$/.test(String(next?.sm64?.resolution || '')) ? String(next.sm64.resolution) : '960x720' },
       sm64ds: {
@@ -106,7 +109,7 @@ function createApp(config) {
 
   // What the page may ask for, by game: the launcher's own calls, and Galaxy's tables and physics.
   const calls = {
-    games: () => ({ galaxy: Boolean(config.galaxyFiles), sunshine: Boolean(config.sunshineDisc), sm64: Boolean(config.sm64Rom), sm64ds: Boolean(config.sm64dsRom) }),
+    games: () => ({ galaxy: Boolean(config.galaxyFiles), galaxy2: Boolean(config.galaxy2Files), sunshine: Boolean(config.sunshineDisc), sm64: Boolean(config.sm64Rom), sm64ds: Boolean(config.sm64dsRom) }),
     levels: g => lib(g).levels(), catalog: g => lib(g).catalog(), load: (g, scene) => lib(g).load(scene), model: (g, ref) => lib(g).model(ref),
     budget: (g, p, episode) => g !== 'sunshine' ? {} : lib(g).budget(p, episode),
     textures: (g, base, list) => g !== 'sunshine' ? [] : lib(g).textures(base, list), models: (g, base, list) => g !== 'sunshine' ? [] : lib(g).models(base, list),
@@ -116,7 +119,7 @@ function createApp(config) {
     challenge: (g, input) => challenge.apply(check(g, input), lib(g)),
     code: (g, input) => challenge.toCode(g, input.base, input.challenge),
     fromCode: (g, text) => challenge.fromCode(text),
-    properties: (g, id) => lib(g).properties(id), tableList: (g, scene) => lib(g).tableList(scene), table: (g, at) => lib(g).gameTable(at), physics: (g, project) => g === 'galaxy' ? lib(g).facts.physics : lib(g).physics(project?.base, project),
+    properties: (g, id) => lib(g).properties(id), tableList: (g, scene) => lib(g).tableList(scene), table: (g, at) => lib(g).gameTable(at), physics: (g, project) => /^galaxy/.test(g) ? lib(g).facts.physics : lib(g).physics(project?.base, project),
     skies: g => lib(g).skies?.() || [],
     links: (g, input) => (input?.base && lib(g).links) ? lib(g).links(input.base, input) : { lines: [], nextFreeSwitch: {}, stats: {} },
     validate: (g, input) => validateStage(g, lib(g), check(g, input)),
@@ -147,7 +150,9 @@ function createApp(config) {
       const rel = `${g}/${path.basename(saved.file)}`;
       const venvPy = path.join(orbitDir, '.venv', 'Scripts', 'python.exe');
       const py = fs.existsSync(venvPy) ? venvPy : 'python';
-      const run = spawnSync(py, [path.join(orbitDir, 'tools', 'edited_levels.py'), rel], {
+      // Its reader takes the levels of the folders it knows; a Galaxy 2 one is given by its path.
+      const known = g !== 'galaxy2', script = "import sys; from pathlib import Path; sys.path.insert(0, 'tools'); import edited_levels as e; made, notes = e.convert(Path('levels'), sys.argv[1], project_path=sys.argv[2]); print(made); [print(n) for n in notes]";
+      const run = spawnSync(py, known ? [path.join(orbitDir, 'tools', 'edited_levels.py'), rel] : ['-c', script, rel, saved.file], {
         cwd: orbitDir,
         encoding: 'utf8',
         env: { ...process.env, MARIO_LEVEL_EDITOR: __dirname },
@@ -189,7 +194,13 @@ function createApp(config) {
       const made = worked(g, project);
       if (g === 'galaxy') {
         const built = lib(g).buildMod(made, free(n => path.join(exports, `${modId(project.name)}${n}`)), { code });
-        return { file: built.folder, message: `Exported ${built.folder} (${built.tables} tables, ${built.numbers} of the player's numbers). Copy it to Nebula's mods folder and turn it on.${leftOut(built.left)}${built.brought ? ' It holds files of your Galaxy 2 disc: keep it to yourself.' : ''}` };
+        return { file: built.folder, message: `Exported ${built.folder} (${built.tables} tables, ${built.numbers} of the player's numbers). Copy it to Nebula's mods folder and turn it on.${leftOut(built.left)}` };
+      }
+      if (g === 'galaxy2') {
+        const files = lib(g).discFiles(made);
+        if (!files.size) throw new Error('This level changes nothing yet.');
+        const at = free(n => path.join(exports, `${modId(project.name)}${n}`)), patch = dolphin.exportRiivolution({ folder: at, id: path.basename(at), name: project.name, files });
+        return { file: at, message: `Exported ${at} (${files.size} files). Copy what is in it to Load/Riivolution in Dolphin's folder, then right-click the game > Start with Riivolution Patches (${path.basename(patch)}). It holds files of your disc: keep it to yourself.${leftOut(lib(g).leftOut(made))}` };
       }
       const { name, data } = lib(g).file(made, kind), dir = free(n => path.join(exports, `${slug(project.name)}${n}`));
       fs.mkdirSync(dir);
@@ -220,9 +231,14 @@ function createApp(config) {
           : { volume: prefs.sm64ds.volume, overclock: prefs.sm64ds.overclock, renderer: prefs.sm64ds.renderer, scale: prefs.sm64ds.scale, betterPolygons: prefs.sm64ds.betterPolygons, screenFilter: prefs.sm64ds.screenFilter };
         return emulator[g === 'sm64' ? 'playN64' : 'playDs']({ program, root: path.join(config.home, `play-${g}`), rom, ...opts });
       }
-      const project = worked(g, input), galaxy = lib(g);
+      const project = worked(g, input), galaxy = lib(g), star = Number.isInteger(scenario) && scenario > 0 ? scenario : 1;
       if (!galaxy.isGalaxy(project.base)) throw new Error('A zone is part of a galaxy: open the galaxy it is in to play it.');
-      const started = await play({ id: modId(project.name), install: config.nebulaInstall, pak: config.nebulaPak, importer: path.join(config.home, 'importer.exe'), library: config.library, root: path.join(config.home, 'play'), build: folder => galaxy.buildMod(project, folder, { code, evalMode: Boolean(evalMode), play: { stage: project.base, scenario: Number.isInteger(scenario) && scenario > 0 ? scenario : 1, character } }) });
+      if (g === 'galaxy2') {
+        if (/^(FileSelect|WorldMap08Galaxy)$/.test(project.base)) throw new Error(`${project.base} cannot be played: ${project.base === 'FileSelect' ? 'it is the file screen, not a galaxy' : 'it is a leftover the game never opens, and closes in it'}.`);
+        const started = await dolphin.playGalaxy2({ dolphin: config.dolphin, owner: config.dolphinFolder, root: path.join(config.home, 'play-galaxy2'), disc: config.galaxy2Disc, volume: prefs.galaxy2.volume, stage: project.base, scenario: star, lives: project.lives, files: galaxy.discFiles(project) });
+        return { ...started, message: started.message + leftOut(galaxy.leftOut(project)) };
+      }
+      const started = await play({ id: modId(project.name), install: config.nebulaInstall, pak: config.nebulaPak, importer: path.join(config.home, 'importer.exe'), library: config.library, root: path.join(config.home, 'play'), build: folder => galaxy.buildMod(project, folder, { code, evalMode: Boolean(evalMode), play: { stage: project.base, scenario: star, character } }) });
       return { ...started, message: started.message + leftOut(started.left) };
     },
   };

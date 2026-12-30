@@ -5,7 +5,7 @@ const fs = require('fs'), path = require('path');
 
 const slug = name => String(name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'prefab';
 const safeDir = (rootDir, game) => {
-  if (!/^(galaxy|sunshine|sm64|sm64ds)$/.test(String(game || ''))) throw new Error(`Unknown game: ${game}.`);
+  if (!/^(galaxy|galaxy2|sunshine|sm64|sm64ds)$/.test(String(game || ''))) throw new Error(`Unknown game: ${game}.`);
   return path.join(rootDir, game);
 };
 const safeFile = (rootDir, game, file) => {

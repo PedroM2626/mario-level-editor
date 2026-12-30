@@ -9,7 +9,7 @@ const challenge = require('./challenge');
 
 // { files: Map(name in the folder → data), stage: what tells the stage in the game's own terms, notes }
 function stageData(lib, game, project) {
-  if (game === 'galaxy') return lib.stageData(project);
+  if (/^galaxy/.test(game)) return lib.stageData(project);
   if (game === 'sunshine') return { files: new Map([[`${project.base}.szs`, lib.file(project, 'szs').data]]), stage: { scene: project.base }, notes: [] };
   if (game === 'sm64ds') { const number = Number(project.base.slice(6)); return { files: new Map([['stage.nds', lib.build(project)]]), stage: { number, overlay: 8 + number }, notes: [] }; }
   return { files: new Map(), stage: lib.stageRecords(project), notes: [] };
@@ -17,7 +17,7 @@ function stageData(lib, game, project) {
 
 // What the level changes, in words other programs can match with what they read: { how, name, label }.
 function changes(lib, game, project) {
-  const objects = new Map(lib.load(project.base).objects.map(o => [o.id, o])), nameOf = o => game === 'galaxy' ? String(o.key).split(':').pop() : o.type;
+  const objects = new Map(lib.load(project.base).objects.map(o => [o.id, o])), nameOf = o => /^galaxy/.test(game) ? String(o.key).split(':').pop() : o.type;
   const edited = Object.entries(project.edits || {}).map(([id, edit]) => { const o = objects.get(id); return { how: edit.removed ? 'removed' : 'changed', name: o ? nameOf(o) : id, label: o?.label || id }; });
   return [...edited, ...(project.added || []).map(add => ({ how: 'added', name: nameOf(add), label: add.label || add.type }))];
 }
@@ -29,7 +29,7 @@ function playerPhysicsSummary(lib, game, project) {
   const round4 = v => Math.round(v * 10000) / 10000;
   const mean = arr => arr.length ? round4(arr.reduce((a, b) => a + b, 0) / arr.length) : undefined;
   const out = {};
-  if (game === 'galaxy') {
+  if (/^galaxy/.test(game)) {
     const known = new Map((lib.facts?.physics || []).map(f => [f.name, f]));
     const ratio = name => {
       const f = known.get(name), edits = phys[name];
@@ -74,7 +74,8 @@ function write(input, folder, config = settings()) {
   for (const [name, data] of made.files) { const at = path.join(folder, name); fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, data); }
   const notes = [...made.notes];
   if (Object.keys(playerPhysics).length) notes.push(`player physics scales exported: ${Object.entries(playerPhysics).map(([k, v]) => `${k}=${v}`).join(', ')}`);
-  const out = { format: 'level-editor-stage', version: 1, game, base: project.base, name: project.name, files: [...made.files.keys()], stage: made.stage, notes, changes: changes(lib, game, project),
+  // Both Galaxy games are 'galaxy' to the programs that read this; stage.game tells which.
+  const out = { format: 'level-editor-stage', version: 1, game: game === 'galaxy2' ? 'galaxy' : game, base: project.base, name: project.name, files: [...made.files.keys()], stage: made.stage, notes, changes: changes(lib, game, project),
     ...(Object.keys(playerPhysics).length && { playerPhysics }),
     sources: { galaxy: config.galaxyFiles, galaxy2: config.galaxy2Files, sunshine: config.sunshineDisc, sm64: config.sm64Source, sm64ds: config.sm64dsRom } };
   fs.writeFileSync(path.join(folder, 'level.json'), JSON.stringify(out, null, 1));

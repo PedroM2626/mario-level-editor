@@ -1,5 +1,5 @@
 'use strict';
-// Play for Sunshine: Dolphin runs the player's own disc with the edited stage in place of the disc's, and goes straight
+// Play for Sunshine and Galaxy 2 (at the end): Dolphin runs the player's own disc with the edited stage in place of the disc's, and goes straight
 // to it. The disc is not changed; the emulator keeps a folder of its own, apart from the player's.
 const fs = require('fs'), path = require('path');
 const { spawn } = require('child_process');
@@ -109,6 +109,10 @@ function write({ disc, gameId, scene, area, episode, lives, data, dol, root }) {
   fs.mkdirSync(files, { recursive: true });
   fs.writeFileSync(path.join(files, `${scene}.szs`), data);
   fs.writeFileSync(path.join(files, 'level.xml'), patchFile({ gameId, scene, patch }));
+  return descriptor(files, disc);
+}
+// What Dolphin opens: the disc with the patch beside it.
+function descriptor(files, disc) {
   const start = path.join(files, 'level.json');
   fs.writeFileSync(start, JSON.stringify({ type: 'dolphin-game-mod-descriptor', version: 1, 'base-file': disc.replace(/\\/g, '/'), 'display-name': 'Level editor',
     riivolution: { patches: [{ xml: 'level.xml', root: '.', options: [{ 'section-name': 'Level', 'option-name': 'Level', choice: 1 }] }] } }, null, 1));
@@ -119,6 +123,9 @@ async function play({ dolphin, owner, root, fps60 = true, volume = 100, ...level
   if (!dolphin || !fs.existsSync(dolphin)) throw new Error('Set dolphin in .local/settings.json to your Dolphin.exe.');
   const start = write({ root, ...level }), user = path.join(root, 'user');
   profile(user, owner, level.gameId, { fps60, volume });
+  return { pid: await open(dolphin, user, start, root), message: 'Dolphin is opening your level: it comes after the logos.' };
+}
+async function open(dolphin, user, start, root) {
   const game = spawn(dolphin, ['--batch', '--user', user, '--exec', start], { cwd: root, detached: true, stdio: 'ignore' });
   let failed = null;
   game.on('error', error => { failed = error; });
@@ -126,7 +133,60 @@ async function play({ dolphin, owner, root, fps60 = true, volume = 100, ...level
   await wait(2500);
   if (failed) throw failed;
   if (game.exitCode !== null) throw new Error(`Dolphin closed at once (${game.exitCode}).`);
-  return { pid: game.pid, message: 'Dolphin is opening your level: it comes after the logos.' };
+  return game.pid;
+}
+
+// --- Galaxy 2 ---
+// files: Map(path on the disc → data), each put in the place of the disc's own; memory: see galaxy2-start.js.
+function galaxy2Patch({ files, memory = [], folder = '', name = 'Level' }) {
+  return `<wiidisc version="1">
+<id game="SB4E"/>
+<options><section name="${escape(name)}"><option name="${escape(name)}" default="1"><choice name="On"><patch id="level"/></choice></option></section></options>
+<patch id="level">
+${[...files.keys()].map(file => `<file disc="/${escape(file)}" external="${escape(`${folder}/${file}`)}"/>`).join('\n')}
+${memory.map(m => `<memory offset="0x${word(m.at)}" value="${m.value}"${m.was ? ` original="${m.was}"` : ''}/>`).join('\n')}
+</patch>
+</wiidisc>
+`;
+}
+function putFiles(folder, files) { for (const [name, data] of files) { const at = path.join(folder, name); fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, data); } }
+// As Riivolution wants it on a card: riivolution/<id>.xml, and the files in a folder of their own.
+function exportRiivolution({ folder, id, name, files }) {
+  putFiles(path.join(folder, id), files);
+  const patch = path.join(folder, 'riivolution', `${id}.xml`);
+  fs.mkdirSync(path.dirname(patch), { recursive: true });
+  fs.writeFileSync(patch, galaxy2Patch({ files, folder: `/${id}`, name: name || 'Level' }));
+  return patch;
+}
+
+// The emulator's folder for Galaxy 2: the player's Wii Remote and picture settings are copied once, the rest is ours.
+function wiiProfile(folder, owner, volume) {
+  const config = path.join(folder, 'Config'), main = path.join(config, 'Dolphin.ini'), vol = Math.max(0, Math.min(100, Math.round(Number(volume) || 0)));
+  fs.mkdirSync(config, { recursive: true });
+  for (const name of ['WiimoteNew.ini', 'GCPadNew.ini', 'GFX.ini', 'Hotkeys.ini']) if (!fs.existsSync(path.join(config, name)) && owner && fs.existsSync(path.join(owner, 'Config', name))) fs.copyFileSync(path.join(owner, 'Config', name), path.join(config, name));
+  if (!fs.existsSync(main)) fs.writeFileSync(main, ini({ Interface: { ConfirmStop: 'False', UsePanicHandlers: 'True' }, Display: { RenderToMain: 'False', RenderWindowWidth: 1280, RenderWindowHeight: 720 },
+    Core: { EnableCheats: 'False' }, DSP: { Volume: vol }, Analytics: { Enabled: 'False', PermissionAsked: 'True' }, AutoUpdate: { UpdateTrack: '' } }));
+  else {
+    const text = fs.readFileSync(main, 'utf8');
+    fs.writeFileSync(main, /^Volume\s*=/m.test(text) ? text.replace(/^Volume\s*=.*$/m, `Volume = ${vol}`) : /^\[DSP\]/m.test(text) ? text.replace(/^\[DSP\]/m, `[DSP]\nVolume = ${vol}`) : `${text}\n[DSP]\nVolume = ${vol}\n`);
+  }
+}
+function writeGalaxy2({ root, disc, files, stage, scenario, lives }) {
+  const { startPatch, discId } = require('./galaxy2-start'), folder = path.join(root, 'level');
+  if (!disc || !fs.existsSync(disc)) throw new Error('Set galaxy2Disc in .local/settings.json to your own Super Mario Galaxy 2 disc image (USA).');
+  const id = discId(disc);
+  if (id !== 'SB4E01') throw new Error(`Play needs the American Super Mario Galaxy 2 (SB4E01); ${path.basename(disc)} is ${/^\w{6}$/.test(id) ? id : 'not a disc image this editor knows'}.`);
+  try { fs.rmSync(folder, { recursive: true, force: true }); } catch (_) { throw new Error('The game is still open. Close Dolphin, then play again.'); }
+  fs.mkdirSync(folder, { recursive: true });
+  putFiles(folder, files);
+  fs.writeFileSync(path.join(folder, 'level.xml'), galaxy2Patch({ files, memory: startPatch({ stage, scenario, lives }) }));
+  return descriptor(folder, disc);
+}
+async function playGalaxy2({ dolphin, owner, root, volume = 100, ...level }) {
+  if (!dolphin || !fs.existsSync(dolphin)) throw new Error('Set dolphin in .local/settings.json to your Dolphin.exe: Galaxy 2 is played there.');
+  const start = writeGalaxy2({ root, ...level }), user = path.join(root, 'user');
+  wiiProfile(user, owner, volume);
+  return { pid: await open(dolphin, user, start, root), message: 'Dolphin is opening your level in Galaxy 2: it comes after the logos and the file screen, in about 20 seconds.' };
 }
 
 // Native Super Mario Sunshine PC port (sms.exe from sms-pc-port): 60/120 FPS, widescreen, HD, direct warp into stage.
@@ -158,4 +218,4 @@ async function playNative({ program, disc, root, scene, area, episode, data, fra
   return { pid: game.pid, message: `Super Mario Sunshine native PC port (${fps} FPS) is opening your level.` };
 }
 
-module.exports = { play, playNative, write, startPatch, livesPatch, patchFile, sections, profile, GECKO_60FPS };
+module.exports = { play, playNative, playGalaxy2, writeGalaxy2, wiiProfile, galaxy2Patch, exportRiivolution, write, startPatch, livesPatch, patchFile, sections, profile, GECKO_60FPS };

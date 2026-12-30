@@ -1,6 +1,6 @@
 // The launcher's calls (window.sms), answered by the local server instead of Electron.
 (() => {
-  const asked = new URLSearchParams(location.search).get('game'), wanted = ['sunshine', 'sm64', 'sm64ds'].includes(asked) ? asked : 'galaxy';
+  const asked = new URLSearchParams(location.search).get('game'), wanted = ['galaxy2', 'sunshine', 'sm64', 'sm64ds'].includes(asked) ? asked : 'galaxy';
   document.documentElement.dataset.game = wanted;
   const ask = async (name, ...args) => {
     const answer = await fetch(`/api/${wanted}/${name}`, { method: 'POST', headers: { 'X-Level-Editor': '1' }, body: JSON.stringify(args) });
@@ -54,12 +54,12 @@
     worldTextureImport: unavailable, worldModelImport: async () => (await pickModel())?.model || null, worldSavePicture: unavailable,
     pickOwnModel: pickModel,
   };
-  if (wanted === 'galaxy') for (const option of [...document.getElementById('gx-character').options]) if (!['Mario', 'Luigi'].includes(option.value)) option.remove();
+  if (/^galaxy/.test(wanted)) for (const option of [...document.getElementById('gx-character').options]) if (!['Mario', 'Luigi'].includes(option.value)) option.remove();
   window.smsOnPage = (_, hooks) => { addEventListener('pagehide', () => hooks.hide?.()); };
   addEventListener('beforeunload', event => { if (window.smsEditor?.dirty) event.preventDefault(); });
   for (const button of document.querySelectorAll('[data-game]')) {
     button.classList.toggle('active', button.dataset.game === wanted);
     button.addEventListener('click', () => { if (button.dataset.game !== wanted) location.search = `?game=${button.dataset.game}`; });
   }
-  ask('games').then(ready => { for (const [game, setting] of [['sunshine', 'sunshineDisc'], ['sm64', 'sm64Rom'], ['sm64ds', 'sm64dsRom']]) if (!ready[game]) { const button = document.querySelector(`[data-game="${game}"]`); button.disabled = true; button.title = `Set ${setting} in .local/settings.json to your own copy of the game first.`; } }).catch(() => {});
+  ask('games').then(ready => { for (const [game, setting] of [['galaxy2', 'galaxy2Files'], ['sunshine', 'sunshineDisc'], ['sm64', 'sm64Rom'], ['sm64ds', 'sm64dsRom']]) if (!ready[game]) { const button = document.querySelector(`[data-game="${game}"]`); button.disabled = true; button.title = `Set ${setting} in .local/settings.json to your own copy of the game first.`; } }).catch(() => {});
 })();

@@ -553,10 +553,11 @@ class Sm64 {
         // Fallback: bake the foreign course's model directly into segment 0x0E as solid static geometry (via sm64-own).
         const ref = this.modelRef(source.scene, source), baked = ref ? this.model(ref) : null;
         if (!baked?.meshes?.length) throw new Error(`${what} cannot be in ${LEVELS[number][1]}: its model is not loaded there. The Object library says where it can be.`);
-        const pictures = (baked.textures || []).map(t => ({ width: t.width, height: t.height, rgba: t.rgba }));
+        // the last picture is plain white, for the parts that have only a colour
+        const pictures = [...(baked.textures || []).map(t => ({ width: t.width, height: t.height, rgba: t.rgba })), { width: 1, height: 1, rgba: new Uint8Array(4).fill(255) }];
         const triangles = [];
         for (const m of baked.meshes) {
-          const tex = m.tev?.stages?.[0]?.texMap ?? -1, idx = m.index, p = m.position, uv = m.uv, col = m.color;
+          const map = m.tev?.stages?.[0]?.texMap ?? -1, tex = pictures[map] ? map : pictures.length - 1, idx = m.index, p = m.position, uv = m.uv, col = m.color;
           for (let i = 0; i + 2 < idx.length; i += 3) {
             const corners = [idx[i], idx[i + 1], idx[i + 2]].map(k => ({
               p: [p[k * 3], p[k * 3 + 1], p[k * 3 + 2]],

@@ -1,14 +1,14 @@
-# Level editor for Super Mario Galaxy, Sunshine, 64 and 64 DS
+# Level editor for Super Mario Galaxy, Galaxy 2, Sunshine, 64 and 64 DS
 
 One editor for these games, in the browser, on this computer only. Its screen is the World editor of
 [sms-launcher](https://github.com/chasem-dev/sms-launcher) (MIT), read from a local checkout. This project adds
 the games other than Sunshine. For Galaxy it reads the original stages, and turns changes into a mod of table patches for the native port
-[Nebula](https://github.com/keepvaibin/nebula). No game file is changed, and a mod of a Galaxy 1 stage holds none.
+[Nebula](https://github.com/keepvaibin/nebula). No game file is changed, and a mod holds none.
 The other games are played as they are, in an emulator, from your own disc or cartridge. The buttons on top choose the game.
 
 Open it with `level-editor.bat`, or `node server.js` and http://127.0.0.1:8770 (runs side-by-side with `orbit-rl-lab` on port `8765`).
 
-## What can be changed in Galaxy
+## What can be changed in Galaxy and Galaxy 2
 
 | What | Where |
 | --- | --- |
@@ -16,7 +16,7 @@ Open it with `level-editor.bat`, or `node server.js` and http://127.0.0.1:8770 (
 | Stage background / skybox switcher (Galaxy 1+2, SM64, SM64 DS; Sunshine uses Sun lighting), starting lives (1–99, game default 4), and Return to stage on Game Over | Stage inspector > Stage rules & background |
 | Position, turn (3-axis X/Y/Z 3D gizmo) and scale of objects, map parts, planets, areas, cameras' cubes, gravity, starts, zones | 3D view and inspector |
 | Rail points | 3D view, after Show > Rail points |
-| Objects removed, duplicated, or added (into the stage or any of its zones) from the 1,316 kinds the game places (1,940 with Galaxy 2) | Catalog & Inspector > Part of the zone |
+| Objects removed, duplicated, or added (into the stage or any of its zones) from 1,264 kinds of Galaxy, or 1,171 of Galaxy 2 | Catalog & Inspector > Part of the zone |
 | Bulk editing (Select all like it, multi-select shared properties and movement) | Inspector > Properties & Movement |
 | Movement properties: rail speed, wait times, acceleration, rotation speed/axis/angle/stop time, and platform/spin direction reversal | Inspector > Movement & Properties |
 | Stage-wide challenge modes and reproducible seeded randomizer (with shareable `MLC1-…` codes, per-object locks, and per-property bounds) | Modes and randomizer |
@@ -54,7 +54,7 @@ level, the editor shows its reason.
 
 ## Challenge modes and reproducible randomizer
 
-Available across all four games (**Modes and randomizer**). Modes and randomizer settings are stored separately from
+Available across all five games (**Modes and randomizer**). Modes and randomizer settings are stored separately from
 hand edits (`challenge` in the project JSON) and applied non-destructively on Play, Export, and `stage-data.js`: turning
 them off restores the stage as edited by hand.
 
@@ -69,20 +69,19 @@ them off restores the stage as edited by hand.
 
 ## Super Mario Galaxy 2
 
-With `galaxy2Files` set, Galaxy 2's 62 galaxies and 210 zones stand in the same list, and its objects in the same
-catalog. They are played by Galaxy 1's engine: on Export and Play the stage is written whole in Galaxy 1's form
-(as `G2` and its name), with the archives of the objects it brings.
+A game of its own, with its own button on top: its 62 galaxies and 210 zones, its objects and its numbers are read from
+its own files (`galaxy2Files`) and played by its own engine, so everything in it is there, Yoshi too.
 
-- An object of a class both games have works as in Galaxy 1. One whose class only Galaxy 2 has stands still if it has
-  ground, and is left out otherwise: Yoshi and his fruit, for one. The editor's note on an object says which, and Play
-  and Export count what was left out.
-- Every galaxy opens with its first star's objects (each watched for 8 seconds after its start); other stars, and the
-  stage further in, were not tried. Many stars cannot be reached; which can was not checked.
-- `editor_mod.dll` makes up for three things Galaxy 1's engine lacks and these stages ask for (flat shadows from a
-  table, clip switches without clip areas, objects without their appear switch). Without it some close the game.
-- An exported mod of such a stage **holds files of your Galaxy 2 disc: keep it to yourself**.
-- Play converts each new model once, several at a time, and keeps it in `library`. The first start of a big stage can
-  take a minute; later ones a few seconds.
+- **Play** opens your disc (`galaxy2Disc`, the American SB4E01) in Dolphin with the changed files over its own, and goes
+  straight to the galaxy and star you chose: the logos and the file screen pass by themselves, about 20 seconds in all.
+  The disc is not changed. Dolphin runs with a folder of its own (`.local/play-galaxy2`; your Wii Remote, picture and
+  hotkey settings are copied to it once), so your saves and settings are not touched.
+- **Export** writes a Riivolution patch: a folder for `Load/Riivolution` in Dolphin's folder, or for a Wii's SD card. It
+  **holds files of your disc: keep it to yourself**.
+- Physics and speeds has Mario's and Luigi's numbers, apart, up to the swimming ones: past them Galaxy 2's table is
+  laid out in a way that was not worked out.
+- Not here: Live, texts, music, models of your own (`.glb`), Return to stage on Game Over, and playing as Luigi.
+- Levels made when Galaxy 2 stages ran in Galaxy 1's engine (their base is called `G2…`) do not open: make them again here.
 
 ## Super Mario Sunshine
 
@@ -157,7 +156,7 @@ edits in them, for a program that already reads those files:
 | 64 | none: `level.json` lists every object of the stage, first and new places, in the order of the decompilation's files |
 
 `FOLDER/level.json` says which game and stage it is, what was changed, and what was left out: Galaxy's tables outside the
-stage, Mario's changed numbers, and areas added to a Galaxy 2 stage. **The files hold data of your own copy of the
+stage, Mario's changed numbers, and objects that would close the game. **The files hold data of your own copy of the
 game: keep them to yourself.**
 
 ## Setting up
@@ -168,7 +167,8 @@ Needs Node 22 or later. `.local/settings.json` (all optional but the disc folder
 {
   "galaxyFiles": "folder with the StageData and ObjectData extracted from your own disc",
   "galaxy2Files": "the same two folders of Galaxy 2",
-  "library": "folder for converted Galaxy 2 models, .local/library",
+  "galaxy2Disc": "your own Super Mario Galaxy 2 (USA) disc image, for Play",
+  "library": "folder for the converted models of your own, .local/library",
   "sunshineDisc": "your own Super Mario Sunshine disc image, as an ISO",
   "sunshinePort": "optional path to sms.exe (native 60/120 FPS Sunshine PC port)",
   "sunshinePortDisc": "optional North American Sunshine ISO (GMSE01) for sms.exe",
@@ -199,17 +199,16 @@ mods folder; one that has code must be allowed on Nebula's Mods page.
 ## Limits
 
 - A zone used by several galaxies changes in all of them.
-- Some kinds cannot stand on their own: they need a rail, a map part, a group or another object, and the game may
-  close when they are placed without it. The catalog warns about rails and map parts only. Play after adding one.
-  In a sample of 94 kinds with neither, added to Good Egg Galaxy, 85 loaded and 9 closed the game: GhostPlayer,
-  LavaShellTower, MiniKoopaBattleVs1Galaxy, MiniSandClockGalaxy, MiniEggStarGalaxy, BossKameck2,
-  UFOSandObstacleBEffect, Balloonfish and KaninaRed. The other kinds were not tried one by one.
+- Some kinds close the game when they stand without what they had in their own stage. Every kind of both games was added to
+  a stage and watched in the running game (Galaxy in Nebula, Galaxy 2 in Dolphin), then again in a second one. Those that
+  need a rail get a copy of theirs, those that need a switch get a free number (119 kinds in each game).
+  Those that closed it all the same (50 and 72: most bosses' parts, the small galaxies of the domes, characters whose
+  words are in their own stage) are not in the catalog; duplicating one inside its own stage works. Play and Export leave
+  one out if a level has it, and say so; Validate names it. The list is `alone.json`. Playing further into a stage, and
+  what a kind does with others beside it, was not tried.
+- Galaxy 2 runs in the console's own memory: a stage that is already big has no room for many more planets.
 - Placing on the ground uses the stage as it was loaded: planets moved since then are felt after opening it again.
 - Planets, map parts and sky are moved with the arrows, not by dragging them, so a click does not shift the ground.
-- Galaxy 2 actors that exist only in Galaxy 2's C++ engine without a Galaxy 1 equivalent (such as Yoshi, Cloud Flower,
-  Spin Drill, or multi-part actors without a single `.bdl`) cannot run in Nebula's Galaxy 1 engine and are left out on
-  Play/Export (the editor reports how many and which kinds). Exporting to Galaxy 2's own `.arc` format via
-  `stage-data.js` preserves them.
 - Custom `.glb`/`.obj` models are supported in Galaxy (Nebula `.glb` visual + solid replacement), Sunshine (browser
   model import), and Super Mario 64 (F3D display list + solid ground, up to 1,900 total ground triangles per area).
   Custom models are not supported in Super Mario 64 DS (Nitro BMD/KCL). Textures, sounds, and creating brand-new
@@ -229,21 +228,23 @@ mods folder; one that has code must be allowed on Nebula's Mods page.
 ## How it fits together
 
 `server.js` answers the calls the screen makes (`window.sms.world*` in the launcher, `public/shim.js` here) from
-`galaxy.js`, `sunshine.js`, `sm64.js` or `sm64ds.js`, and serves `public/world-gizmo.js` (adding X/Y/Z 3-axis rotation
+`galaxy.js`, `galaxy2.js`, `sunshine.js`, `sm64.js` or `sm64ds.js`, and serves `public/world-gizmo.js` (adding X/Y/Z 3-axis rotation
 rings to the 3D gizmo). `page.js` takes the launcher's page and makes named changes to its
 script as it is served; a launcher update that changes one of those lines stops with that line's text. `formats.js`
 reads BCSV tables and KCL collision. `facts.js` learns names from the Nebula source and install into a local cache.
 `challenge.js` and `public/challenge-panel.js` implement stage-wide modes, the deterministic randomizer, and `MLC1-…`
-share codes. `tables.js` and `texts.js` validate table edits and encode/decode game messages across all four games.
+share codes. `tables.js` and `texts.js` validate table edits and encode/decode game messages across all five games.
 `sm64-code.js`, `sm64ds-code.js`, and `sunshine-code.js` patch physics and object/rail speeds. `own.js` and `sm64-own.js`
 handle custom `.glb`/`.obj` storage, project packing, and SM64 display list + collision generation. `native/editor_mod.c`
-is the Galaxy mod code (Mario/Luigi physics, music overrides, Play entry). `galaxy2.js` turns Galaxy 2's stages into
-Galaxy 1's form; `native/importer.c`, `overlay.js` and `pak.js` stand before Nebula's converter while Play runs, in a
+is the Galaxy mod code (Mario/Luigi physics, music overrides, Play entry). `galaxy2.js` is
+Galaxy 2, built on `galaxy.js`: a stage there is several archives. `galaxy2-start.js` makes the few instructions that take
+its engine straight to a stage. `alone.json` lists the kinds that close either game without a rail or a switch, and
+those that always do. `native/importer.c`, `overlay.js` and `pak.js` stand before Nebula's converter while Play runs, in a
 folder of links to the install, which is not changed. Checked against sms-launcher `7a60e42` and Nebula 2.0.0.
 
 `n64.js`, `nds.js` and `bmd.js` read those cartridges' files, and `mesh.js` puts their models in the page's form.
 `dolphin.js` and `emulator.js` start the emulators. `stage-data.js` writes a saved stage for other programs.
-`live.js` and `native/live_mem.c` power Live Sync across all four games. `sm64-coop.js` generates `sm64coopdx` single-stage
+`live.js` and `native/live_mem.c` power Live Sync for every game but Galaxy 2. `sm64-coop.js` generates `sm64coopdx` single-stage
 and multi-stage Lua mods. `prefabs.js` saves/instantiates reusable object groups, `validator.js` runs pre-Play
 diagnostics, `pack.js` merges multi-stage packs, and `batch.js` generates deterministic RL batches and curricula.
 

@@ -1,137 +1,137 @@
 'use strict';
-// Super Mario Galaxy 2's stages in the form Galaxy 1's engine reads. The two games keep their stages in nearly the
-// same tables; this joins Galaxy 2's archives of one stage, renames what Galaxy 1 calls differently, and says for each
-// object what Galaxy 1 can make of it. Stages are called G2<name>, so they stand beside Galaxy 1's own.
+// Super Mario Galaxy 2, a game of its own: its stages, objects and numbers are read from its own disc files, kept in its
+// own form, and played by its own engine in Dolphin (dolphin.js). It shares with galaxy.js what the two games' tables
+// have in common. A stage here is several archives: <zone>Map, Design, Sound and Light. The tables of Map keep their
+// names; those of the others have the archive's name before them, so every row goes back where it came from.
 const fs = require('fs'), path = require('path');
 const { bcsv, writeBcsv, hash, hex } = require('./formats');
+const { Galaxy, patched, humanize } = require('./galaxy');
 
-const PREFIX = 'G2';
 // Columns only Galaxy 2 has, found by their hashes.
-const COLUMNS = ['AreaShapeNo', 'SW_AWAKE', 'SW_PARAM', 'ParamScale', 'ParentId', 'GeneratorID', 'ClassName', 'PowerStarType', 'CometLimitTimer'];
-const SHAPES = ['Cube', 'Cube', 'Sphere', 'Cylinder', 'Bowl'];
-// Classes with another name, or none, in Galaxy 1: an object of the nearest one there.
-const NEAREST = {
-  RotateMoveObjClipParts: 'RotateMoveObj', RailMoveObjClipParts: 'RailMoveObj', RailAndRotateMoveObj: 'RailMoveObj', RailMoveObjSwitchWarpEnd: 'RailMoveObj', RailMoveShadowDropYObj: 'RailMoveObj',
-  RailMoveLavaProjmapObj: 'RailMoveObj', RailMoveWithIndirectModelObj: 'RailMoveObj', SoundSyncSky: 'Sky', AfterMapObjDrawAir: 'Air',
+const COLUMNS = ['AreaShapeNo', 'SW_AWAKE', 'SW_PARAM', 'ParamScale', 'ParentId', 'GeneratorID', 'ClassName', 'PowerStarType', 'CometLimitTimer', 'WorldNo'];
+const PARTS = ['Map', 'Design', 'Sound', 'Light'];
+const PART = /^(Design|Sound|Light)\/(.+)$/;
+const TITLES = {
+  IslandFleetGalaxy: 'Sky Station Galaxy', YosshiHomeGalaxy: 'Yoshi Star Galaxy', RedBlueExGalaxy: 'Flip-Swap Galaxy', MarioFaceShipGalaxy: 'Starship Mario',
+  DigMineGalaxy: 'Spin-Dig Galaxy', FlowerHighlandGalaxy: 'Fluffy Bluff Galaxy', CloudGardenGalaxy: 'Cloudy Court Galaxy', WanwanFactoryGalaxy: 'Chompworks Galaxy',
+  TropicalResortGalaxy: 'Starshine Beach Galaxy', HoneyBeeVillageGalaxy: 'Honeybloom Galaxy',
 };
 
-class Second {
-  // first: { objects: Galaxy 1's objects by lower-case name, columns } from facts.js, planets: the names in its planet table
-  constructor({ archive, files, first }) {
-    this.archive = archive; this.first = first;
-    const folder = kind => [path.join(files, kind), path.join(files, kind, 'DATA/files', kind)].reverse().find(dir => fs.existsSync(dir));
-    this.stageDir = folder('StageData'); this.objectDir = folder('ObjectData');
-    if (!this.stageDir || !this.objectDir) throw new Error(`No extracted StageData and ObjectData of Galaxy 2 in ${files}.`);
-    this.zones = fs.readdirSync(this.stageDir).filter(name => fs.existsSync(path.join(this.stageDir, name, `${name}Map.arc`)));
-    this.names = this.zones.map(name => PREFIX + name).sort();
-    this.objectFiles = new Map(fs.readdirSync(this.objectDir).filter(f => f.endsWith('.arc')).map(f => [f.slice(0, -4).toLowerCase(), f.slice(0, -4)]));
-    this.columns = { ...first.columns };
-    for (const name of COLUMNS) this.columns[hex(hash(name))] ||= name;
-    for (const name of this.zones) for (const as of [name, PREFIX + name]) this.columns[hex(hash(as))] ||= as;
-    this.likeOf = new Map();  // Galaxy 1's class: an object made by it
-    for (const o of Object.values(first.objects)) if (!this.likeOf.has(o.class)) this.likeOf.set(o.class, o.name);
-    const table = (arc, file) => this.has2(arc) ? bcsv(this.object(arc).get(file), this.columns).rows : [];
-    this.classes = new Map(table('ProductMapObjDataTable', 'productmapobjdatatable.bcsv').map(r => [r.ModelName.toLowerCase(), r.ClassName]));
-    this.planets = new Map(table('PlanetMapDataTable', 'planetmapdatatable.bcsv').map(r => [r.PlanetName.toLowerCase(), r]));
-    this.made = new Map();
+// The players' numbers, in MarioConst.arc: the fields Galaxy 1's table has, one after the other without gaps. Up to
+// STOP the two games' values agree, so the names are certain; past it Galaxy 2 has more swimming numbers.
+const STOP = 'mSwimRingDashChargeTime', UNSURE = new Set(['mInertiaStop', 'mInertiaTurnSlip']), SIZE = 1929;
+const BYTES = { f: 4, i: 4, h: 2, H: 2, B: 1 };
+function playerFields(source) {
+  const list = fs.readFileSync(path.join(source, 'native/petari/src/Game/Player/MarioConstFields.inc'), 'utf8'), out = [];
+  let at = 0;
+  for (const [, name, kind, count] of list.matchAll(/\{"(\w+)",[^']*'(\w)', (\d+)\}/g)) {
+    if (name === STOP) return out;
+    if (name === 'mInertiaStop') at += 4;  // one more number here
+    if (!BYTES[kind]) return [];
+    if (!UNSURE.has(name)) out.push({ name, kind, at, count: Number(count) });
+    at += BYTES[kind] * count;
   }
-  has2(name) { return this.objectFiles.has(String(name).toLowerCase()); }
-  objectPath(name) { return path.join(this.objectDir, `${this.objectFiles.get(String(name).toLowerCase())}.arc`); }
-  object(name) { return this.archive.rarc(fs.readFileSync(this.objectPath(name))); }
-  raw(zone, part) { const file = path.join(this.stageDir, zone, `${zone}${part}.arc`); return fs.existsSync(file) ? this.archive.rarc(fs.readFileSync(file)) : null; }
-
-  // What Galaxy 1's engine makes of an object: { how: 'same' | 'like' | 'planet' | 'none', like }
-  support(table, name) {
-    const key = `${table}:${name}`;
-    if (!this.made.has(key)) this.made.set(key, this.supportOf(table, String(name)));
-    return this.made.get(key);
-  }
-  supportOf(table, name) {
-    const lower = name.toLowerCase();
-    if (this.first.objects[lower] || this.first.planets.has(lower)) return { how: 'same' };
-    if (!/^(objinfo|mappartsinfo)$/.test(table) || !this.has2(name)) return { how: 'none' };
-    const files = this.object(name);
-    if (!files.has(`${lower}.bdl`)) return { how: 'none' };  // built of parts by its own class
-    if (this.planets.has(lower)) return { how: 'planet' };
-    const type = this.classes.get(lower), like = type && (this.likeOf.get(type) || this.likeOf.get(NEAREST[type]));
-    const ground = files.has(`${lower}.kcl`), needsGround = /Clip/.test(type);  // those classes close the game without it
-    if (like && (ground || !needsGround)) return { how: 'like', like, type };
-    // no class of Galaxy 1 moves it, but it can stand still
-    return ground || like ? { how: 'like', like: this.likeOf.get('SimpleMapObj'), type: type || name, still: true } : { how: 'none' };
-  }
-
-  area(row) {
-    const form = row.AreaShapeNo ?? 0, bare = row.name.replace(/Area$/, ''), shape = SHAPES[form] || 'Cube';
-    const known = [`${bare}${shape}`, `${row.name}${shape}`, { BgmChangeArea: `ChangeBgm${shape}`, CameraArea: `CubeCamera${shape === 'Cube' ? 'Box' : shape}`, CubeCameraArea: `CubeCamera${shape === 'Cube' ? 'Box' : shape}`, CubeCamera: `CubeCamera${shape === 'Cube' ? 'Box' : shape}` }[row.name], row.name].find(name => name && this.first.objects[name.toLowerCase()]);
-    if (!known) return row;
-    const out = { ...row, name: this.first.objects[known.toLowerCase()].name }, made = this.first.objects[known.toLowerCase()].form;
-    // one game stands this box on its place, the other hangs it around it: 1000 units high at scale 1
-    const by = form === 0 && made === 'CenterOriginCube' ? 500 : form === 1 && made === 'BaseOriginCube' ? -500 : 0;
-    if (by) {
-      const { matrix, apply } = require('./formats');
-      apply(matrix([row.dir_x, row.dir_y, row.dir_z]), [0, by * row.scale_y, 0]).forEach((v, i) => { out[`pos_${'xyz'[i]}`] += v; });
-    }
-    return out;
-  }
-
-  // The stage as one archive's files, with Galaxy 1's names.
-  stage(name) {
-    const zone = name.slice(PREFIX.length), out = new Map(), ids = new Map();
-    for (const part of ['Map', 'Design', 'Sound']) for (const [file, data] of this.raw(zone, part) || []) {
-      if (!file.startsWith('jmp/')) { if (part === 'Map') out.set(file, data); continue; }
-      if (/^jmp\/(debug|path|list)\//.test(file)) { if (part === 'Map' && !file.startsWith('jmp/debug/')) out.set(file, data); continue; }
-      const table = bcsv(data, this.columns), kind = file.split('/').pop(), folder = file.split('/')[1];
-      for (const row of table.rows) {
-        if (part !== 'Map' && 'CommonPath_ID' in row) row.CommonPath_ID = -1;  // its rails stay behind
-        if ('l_id' in row && !/^(childobj|start)$/.test(folder)) { const next = ids.get(folder) || new Set(); while (part !== 'Map' && next.has(row.l_id)) row.l_id += 1000; next.add(row.l_id); ids.set(folder, next); }
-      }
-      if (kind === 'areaobjinfo' || kind === 'cameracubeinfo') table.rows = table.rows.map(row => this.area(row));
-      if (kind === 'stageobjinfo') for (const row of table.rows) if (this.zones.includes(row.name)) row.name = PREFIX + row.name;
-      const before = out.has(file) && bcsv(out.get(file), this.columns);
-      out.set(file, writeBcsv(before ? { columns: before.columns, rows: [...before.rows, ...table.rows] } : table));
-    }
-    return out;
-  }
-  // The archives of a stage, or of its stars, with changes made to their joined tables put back where each row came from.
-  // changes: { file: patch }; apply: how a patch is applied to a table.
-  edited(name, stars, changes, apply) {
-    const zone = name.slice(PREFIX.length), notes = [], files = new Map(), joined = stars ? this.scenario(name) : this.stage(name), own = key => this.zones.includes(key.slice(PREFIX.length)) && key.startsWith(PREFIX) ? key.slice(PREFIX.length) : key;
-    const parts = new Map((stars ? ['Scenario'] : ['Map', 'Design', 'Sound']).map(part => [part, this.raw(zone, part)]).filter(([, raw]) => raw));
-    for (const [file, patch] of Object.entries(changes)) {
-      const before = bcsv(joined.get(file), this.columns).rows.map((row, i) => ({ ...row, '#from': i })), after = apply({ rows: before }, { ...patch, add: [] }).rows, left = new Map(after.map(row => [row['#from'], row]));
-      let at = 0;
-      for (const [part, raw] of parts) {
-        if (!raw.has(file) || part !== 'Map' && /^jmp\/(debug|path|list)\//.test(file)) continue;
-        const table = bcsv(raw.get(file), this.columns), known = new Set(table.columns.map(c => c.name)), first = at;
-        at += table.rows.length;
-        table.rows = table.rows.flatMap((row, i) => {
-          const was = before[first + i], now = left.get(first + i), out = { ...row };
-          if (!now) return [];
-          for (const [key, value] of Object.entries(now)) if (key !== '#from' && value !== was[key] && known.has(own(key))) out[own(key)] = /^(pos|pnt\d)_/.test(key) ? row[own(key)] + value - was[key] : typeof value === 'string' ? own(value) : value;
-          return [out];
-        });
-        if (part === 'Map' || part === 'Scenario') for (const row of patch.add || []) {
-          if (/(areaobjinfo|cameracubeinfo)$/.test(file)) { notes.push(`${row.name}: areas added to a Galaxy 2 stage are left out`); continue; }
-          const blank = Object.fromEntries(table.columns.map(c => [c.name, c.type === 'text' ? '' : c.type === 'float' ? 0 : -1]));
-          table.rows.push({ ...blank, ...Object.fromEntries(Object.entries(row).filter(([key]) => known.has(key))) });
-        }
-        raw.set(file, writeBcsv(table)); files.set(`${zone}${part}`, raw);
-      }
-      if (at !== before.length) throw new Error(`${file} of ${zone} is not made as expected.`);
-    }
-    return { files, notes };
-  }
-  scenario(name) {
-    const files = this.raw(name.slice(PREFIX.length), 'Scenario');
-    if (!files) return null;
-    const table = bcsv(files.get('scenariodata.bcsv'), this.columns), out = new Map();
-    const columns = table.columns.map(c => this.zones.includes(c.name) ? { ...c, name: PREFIX + c.name, hash: hex(hash(PREFIX + c.name)) } : c);
-    const rows = table.rows.map(row => Object.fromEntries(Object.entries(row).map(([k, v]) => [this.zones.includes(k) ? PREFIX + k : k, k === 'Comet' ? '' : v])));
-    out.set('scenariodata.bcsv', writeBcsv({ columns, rows }));
-    const zones = bcsv(files.get('zonelist.bcsv'), this.columns);
-    for (const row of zones.rows) if (this.zones.includes(row.ZoneName)) row.ZoneName = PREFIX + row.ZoneName;
-    out.set('zonelist.bcsv', writeBcsv(zones));
-    return out;
-  }
+  return [];
 }
-module.exports = { Second, PREFIX, COLUMNS };
+const readNumber = (data, kind, at) => kind === 'f' ? Number(data.readFloatBE(at).toPrecision(7)) : kind === 'i' ? data.readInt32BE(at) : kind === 'h' ? data.readInt16BE(at) : kind === 'H' ? data.readUInt16BE(at) : data[at];
+const LIMITS = { i: [-2147483648, 2147483647], h: [-32768, 32767], H: [0, 65535], B: [0, 255] };
+function writeNumber(data, { name, kind, at }, index, value) {
+  const to = at + index * BYTES[kind], limits = LIMITS[kind];
+  if (limits && (value < limits[0] || value > limits[1])) throw new Error(`${name} cannot be ${value}: from ${limits[0]} to ${limits[1]}.`);
+  if (kind === 'f') data.writeFloatBE(value, to); else if (kind === 'i') data.writeInt32BE(value, to); else if (kind === 'h') data.writeInt16BE(value, to); else if (kind === 'H') data.writeUInt16BE(value, to); else data[to] = value;
+}
+
+class Galaxy2 extends Galaxy {
+  get game() { return 'galaxy2'; }
+  get discId() { return 'SB4E01'; }
+  get firstShown() { return 'IslandFleetGalaxy'; }
+  // a folder for each zone, with its archives
+  stageNames() { return fs.readdirSync(this.stageDir).filter(name => fs.existsSync(path.join(this.stageDir, name, `${name}Map.arc`))).sort(); }
+  label(scene) { return TITLES[scene] ? `${TITLES[scene]} (${scene})` : humanize(scene); }
+
+  // What the first game's source tells of names holds here too; which class an object is comes from this disc.
+  readFacts(cache, source, install) {
+    const known = super.readFacts(cache, source, install), facts = { ...known, columns: { ...known.columns }, objects: { ...known.objects } };
+    for (const name of [...COLUMNS, ...this.names]) facts.columns[hex(hash(name))] ||= name;
+    this.facts = facts;
+    const table = this.object('ProductMapObjDataTable')?.get('productmapobjdatatable.bcsv');
+    for (const row of table ? bcsv(table, facts.columns).rows : []) {
+      const type = row.ClassName, key = String(row.ModelName).toLowerCase(), like = type && Object.values(known.objects).find(o => o.class === type);
+      if (type) facts.objects[key] = { name: row.ModelName, class: type, folder: like?.folder || 'MapObj', form: '', args: known.objects[key]?.class === type ? known.objects[key].args : {} };
+    }
+    facts.physics = this.playerNumbers(source);
+    return facts;
+  }
+  playerNumbers(source) {
+    const files = this.object('MarioConst'), mario = files?.get('marioconst.bin'), luigi = files?.get('luigiconst.bin');
+    if (mario?.length !== SIZE || luigi?.length !== SIZE) return [];
+    const read = (data, f) => Array.from({ length: f.count }, (_, i) => readNumber(data, f.kind, f.at + i * BYTES[f.kind]));
+    return playerFields(source).map(f => ({ ...f, whole: f.kind !== 'f', values: read(mario, f), luigi: read(luigi, f) }));
+  }
+
+  partFile(zone, part) { return path.join(this.stageDir, zone, `${zone}${part}.arc`); }
+  stage(scene) {
+    const key = `stage|${this.known(scene)}`;
+    if (this.archives.has(key)) return this.read(key);
+    const out = new Map();
+    for (const part of PARTS) {
+      const file = this.partFile(scene, part);
+      if (fs.existsSync(file)) for (const [name, data] of this.archive.rarc(fs.readFileSync(file))) if (part !== 'Light' || name.endsWith('.bcsv')) out.set(part === 'Map' ? name : `${part}/${name}`, data);
+    }
+    return this.keep(key, out);
+  }
+  scenarioFile(scene) { return this.partFile(scene, 'Scenario'); }
+  // Every table is written whole, so a row is told by its place in it.
+  keyOf() { return ['#']; }
+  // Texts, songs and models of the player's own go through Nebula, which runs Galaxy 1 only.
+  texts() { return new Map(); }
+  ownTable() { return null; }
+
+  // --- Export ---
+  stageName(base) { return { galaxy: base, game: 2 }; }
+  // An archive of the disc with some of its tables changed; everything else in it stays as it was.
+  changed(file, changes, extras = new Map()) {
+    const tree = this.archive.readTree(fs.readFileSync(file)), put = (name, data) => this.archive.treePut(tree, name, data);
+    for (const [name, patch] of Object.entries(changes)) {
+      const found = this.archive.treeFile(tree, name);
+      if (!found) throw new Error(`${path.basename(file)} has no ${name}.`);
+      put(name, writeBcsv(patched(this.table(found.file.data), patch)));
+    }
+    for (const [name, data] of extras) put(name, data);
+    return this.archive.writeTree(tree);
+  }
+  archivesWith(scene, stars, changes, extras) {
+    if (stars) return [[`StageData/${scene}Scenario.arc`, this.changed(this.scenarioFile(scene), changes, extras)]];
+    const parts = new Map(), of = part => parts.get(part) || parts.set(part, { changes: {}, extras: new Map() }).get(part), split = file => PART.exec(file)?.slice(1) || ['Map', file];
+    for (const [file, patch] of Object.entries(changes)) { const [part, name] = split(file); of(part).changes[name] = patch; }
+    for (const [file, data] of extras) { const [part, name] = split(file); of(part).extras.set(name, data); }
+    return [...parts].map(([part, made]) => [`StageData/${scene}${part}.arc`, this.changed(this.partFile(scene, part), made.changes, made.extras)]);
+  }
+  // Everything a level changes, as the disc has it: Map(path on the disc → data).
+  discFiles(project) {
+    if (Object.keys(project.ownModels || {}).length) throw new Error('Models of your own are not supported in Galaxy 2.');
+    const out = new Map(), { patches } = this.changesWithRails(project), objects = {};
+    for (const [name, data] of this.stageData(project).files) {
+      const archive = path.basename(name, '.arc'), zone = archive.replace(/(Map|Design|Sound|Light|Scenario)$/, '');
+      out.set(`StageData/${zone}/${archive}.arc`, data);
+    }
+    for (const [gamePath, patch] of Object.entries(patches)) { const [, archive, file] = /^ObjectData\/(.+?)\.arc\/(.+)$/.exec(gamePath) || []; if (archive) (objects[archive] ||= {})[file] = patch; }
+    const extras = this.playerFiles(project);
+    if (extras.size) objects.MarioConst ||= {};
+    for (const [archive, changes] of Object.entries(objects)) out.set(`ObjectData/${archive}.arc`, this.changed(path.join(this.objectDir, `${archive}.arc`), changes, archive === 'MarioConst' ? extras : undefined));
+    return out;
+  }
+  playerFiles(project) {
+    const out = new Map();
+    for (const who of [0, 1]) {
+      const changes = this.physics(project, who), name = who ? 'luigiconst.bin' : 'marioconst.bin';
+      if (!changes.length) continue;
+      const data = Buffer.from(this.object('MarioConst').get(name));
+      for (const [field, index, value] of changes) writeNumber(data, this.facts.physics.find(f => f.name === field), index, value);
+      out.set(name, data);
+    }
+    return out;
+  }
+  buildMod() { throw new Error('Galaxy 2 has no Nebula mods: export it for Dolphin.'); }
+}
+module.exports = { Galaxy2, playerFields, writeNumber };

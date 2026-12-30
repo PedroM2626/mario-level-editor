@@ -6,7 +6,7 @@ copies, and starts programs you installed yourself: [Nebula](https://github.com/
 Mupen64Plus and DeSmuME. With `sm64Source` set it reads names from a local checkout of a decompilation of Super Mario
 64. None of these is included here.
 
-No game file is included. Exported levels of Galaxy 1 stages contain no game data. Those of Galaxy 2 stages, and
+No game file is included. Exported levels of Galaxy contain no game data. Those of Galaxy 2, and
 whole ROMs, contain files of your own disc or cartridge and are not to be shared.
 
 This is an unofficial project, not made or endorsed by Nintendo. The names of the games belong to their owner.

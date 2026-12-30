@@ -1,7 +1,7 @@
 // What Galaxy adds to the World editor: an object's properties, the star and Show filters, every game table,
 // and Mario's physics. All of it is kept in the level (edits[id].values, tables, physics), so undo covers it.
 (() => {
-  const $ = id => document.getElementById(id), galaxy = window.sms.game === 'galaxy', plain = window.sms.game !== 'sunshine';  // plain: a game whose levels are places and values of its own objects
+  const $ = id => document.getElementById(id), galaxy = /^galaxy/.test(window.sms.game), plain = window.sms.game !== 'sunshine';  // plain: a game whose levels are places and values of its own objects
   const make = (tag, props = {}, ...children) => { const node = Object.assign(document.createElement(tag), props); node.append(...children); return node; };
   const editor = () => window.smsEditor;
   let star = 0, shownFor = null, starsOf = null, linesToken = 0, cachedNextFree = null;
@@ -151,7 +151,7 @@
     shown.forEach((o, i) => moving[i]?.fields.forEach(f => { const e = rails.get(f.label) || { ...f, ids: [], values: [] }; f.ids.forEach((id, k) => { const real = o.added && id === o.source.id ? o.id : id; if (!e.ids.includes(real)) { e.ids.push(real); e.values.push(f.values[k]); } }); rails.set(f.label, e); }));
     const turned = (what, change) => editor().change(what, () => { for (const o of list) { const t = structuredClone(o.transform); change(t, o); editor().place(o.id, t); } });
     const place = make('details', { open: true }, make('summary', { textContent: 'Size and turn' }));
-    if (window.sms.game === 'galaxy' || window.sms.game === 'sunshine') place.append(field('Size', 'all three ways', list.map(o => o.transform.scale[0]), { type: 'float', min: 0.01, max: 1000 }, next => turned('Size', (t, o) => { const by = next[list.indexOf(o)] / (o.transform.scale[0] || 1); t.scale = t.scale.map(v => Math.round(v * by * 1000) / 1000); })));
+    if (galaxy || window.sms.game === 'sunshine') place.append(field('Size', 'all three ways', list.map(o => o.transform.scale[0]), { type: 'float', min: 0.01, max: 1000 }, next => turned('Size', (t, o) => { const by = next[list.indexOf(o)] / (o.transform.scale[0] || 1); t.scale = t.scale.map(v => Math.round(v * by * 1000) / 1000); })));
     ['x', 'y', 'z'].forEach((axis, k) => { if (k === 1 || galaxy || window.sms.game !== 'sm64ds') place.append(field(`Turn ${axis}`, '', list.map(o => o.transform.rotation[k]), { type: 'float', min: -3600, max: 3600 }, next => turned('Turn', (t, o) => { t.rotation[k] = next[list.indexOf(o)]; }))); });
     const opened = [...box.querySelectorAll('details')].map(d => d.open), extra = same.filter(c => c.label || /Rotate|Speed/.test(c.name)), rest = same.filter(c => !extra.includes(c));
     box.replaceChildren(make('h3', { textContent: `${list.length} objects together` }), make('p', { className: 'helper', textContent: `Type a number for all of them, or a change: x2, /2, +10, -=10.${list.length > shown.length ? ' Properties are of the first 400.' : ''}` }), place,
@@ -272,7 +272,7 @@
       railActions.push(mkRail);
     }
     box.replaceChildren(...moving.fields.length || railActions.length ? [make('h3', { textContent: 'Movement' }), ...moving.fields.map(f => movementRow(f, object)), ...railActions, ...moving.notes.map(text => make('p', { className: 'helper', textContent: text }))] : [],
-      make('h3', { textContent: 'Properties' }), ...alike > 1 ? [all] : [], lockRow([object.id]), ...into ? [make('label', { className: 'gx-row' }, make('span', { textContent: 'Part of the zone' }), into)] : [], ...named.map(row), ...galaxy && object.model && !object.model.startsWith('vol|') && !object.fixed ? [make('details', { open: Boolean(editor().project.ownModels?.[object.name || object.type]) }, make('summary', { textContent: 'A model of your own' }), ...modelRows(object))] : [], ...more('Switches, links and the rest', others), ...more('Unused arguments', spare));
+      make('h3', { textContent: 'Properties' }), ...alike > 1 ? [all] : [], lockRow([object.id]), ...into ? [make('label', { className: 'gx-row' }, make('span', { textContent: 'Part of the zone' }), into)] : [], ...named.map(row), ...window.sms.game === 'galaxy' && object.model && !object.model.startsWith('vol|') && !object.fixed ? [make('details', { open: Boolean(editor().project.ownModels?.[object.name || object.type]) }, make('summary', { textContent: 'A model of your own' }), ...modelRows(object))] : [], ...more('Switches, links and the rest', others), ...more('Unused arguments', spare));
     if (same) box.querySelectorAll('details').forEach((d, i) => { d.open ||= wasOpen[i]; });
   }
 
@@ -518,7 +518,7 @@
   }
 
   // --- Stage options + Global & Per-game Settings (#gx-settings dialog + #gx-stage-opts) ---
-  const DEFAULT_LIVES = { galaxy: 4, sunshine: 4, sm64: 4, sm64ds: 4 }[window.sms.game] || 4;
+  const DEFAULT_LIVES = { galaxy: 4, galaxy2: 4, sunshine: 4, sm64: 4, sm64ds: 4 }[window.sms.game] || 4;
   let skiesList = null, skiesLoading = false;
   function buildStageRows(project) {
     const rows = [];
@@ -543,7 +543,7 @@
     rows.push(make('label', { className: 'gx-row', title: `Starting lives for this stage (default: ${DEFAULT_LIVES})` }, make('span', { textContent: 'Starting lives' }), livesInput));
     const retryCheck = make('input', { type: 'checkbox', checked: Boolean(project.retry) });
     retryCheck.addEventListener('change', () => editor().change('Retry on Game Over', () => { if (retryCheck.checked) editor().project.retry = true; else delete editor().project.retry; }));
-    rows.push(make('label', { className: 'world-check', title: 'When you run out of lives, return straight to this stage with fresh lives' }, retryCheck, make('span', { textContent: 'Return to stage on Game Over' })));
+    if (window.sms.game !== 'galaxy2') rows.push(make('label', { className: 'world-check', title: 'When you run out of lives, return straight to this stage with fresh lives' }, retryCheck, make('span', { textContent: 'Return to stage on Game Over' })));
     if (window.sms.game === 'sm64' || window.sms.game === 'sm64ds') {
       const capsCheck = make('input', { type: 'checkbox', checked: Boolean(project.unlockCaps) });
       capsCheck.addEventListener('change', () => editor().change('Unlock power-up boxes', () => { if (capsCheck.checked) editor().project.unlockCaps = true; else delete editor().project.unlockCaps; }));
@@ -567,7 +567,7 @@
     search.hidden = true;
     const [skies, prefs] = await Promise.all([
       skiesList ? Promise.resolve(skiesList) : window.sms.ask('skies').catch(() => []),
-      window.sms.ask('prefs').catch(() => ({ retryDefault: false, lives: { galaxy: 4, sunshine: 4, sm64: 4, sm64ds: 4 }, sunshine: { fps60: true, volume: 100 }, sm64: { volume: 100, resolution: '960x720' }, sm64ds: { volume: 100 } })),
+      window.sms.ask('prefs').catch(() => ({ retryDefault: false, galaxy2: { volume: 100 }, lives: { galaxy: 4, galaxy2: 4, sunshine: 4, sm64: 4, sm64ds: 4 }, sunshine: { fps60: true, volume: 100 }, sm64: { volume: 100, resolution: '960x720' }, sm64ds: { volume: 100 } })),
     ]);
     skiesList = skies || [];
     let state = structuredClone(prefs), activeTab = 'stage';
@@ -587,6 +587,7 @@
       ['stage', 'This stage'],
       ['global', 'Global defaults'],
       ['galaxy', 'Super Mario Galaxy'],
+      ['galaxy2', 'Super Mario Galaxy 2'],
       ['sunshine', 'Super Mario Sunshine'],
       ['sm64', 'Super Mario 64'],
       ['sm64ds', 'Super Mario 64 DS'],
@@ -608,9 +609,14 @@
           make('label', { className: 'world-check' }, retry, make('span', { textContent: 'Return to stage on Game Over by default' })),
           make('p', { className: 'helper', textContent: 'Saved in .local/settings.json. Applies to Play unless overridden in This stage.' })));
       } else if (activeTab === 'galaxy') {
-        main.replaceChildren(make('section', {}, make('h3', { textContent: 'Super Mario Galaxy 1 & 2 (Nebula)' }),
+        main.replaceChildren(make('section', {}, make('h3', { textContent: 'Super Mario Galaxy (Nebula)' }),
           numRow('Default starting lives', state.lives.galaxy, 1, 99, v => save(s => { s.lives.galaxy = v; })),
           make('p', { className: 'helper', textContent: 'Nebula runs natively at 60 FPS; audio volume and display options are configured in Nebula itself.' })));
+      } else if (activeTab === 'galaxy2') {
+        main.replaceChildren(make('section', {}, make('h3', { textContent: 'Super Mario Galaxy 2 (Dolphin)' }),
+          numRow('Audio volume (%)', state.galaxy2?.volume ?? 100, 0, 100, v => save(s => { s.galaxy2 = { ...s.galaxy2, volume: v }; }), 'Dolphin.ini [DSP]'),
+          numRow('Default starting lives', state.lives.galaxy2 ?? 4, 1, 99, v => save(s => { s.lives.galaxy2 = v; })),
+          make('p', { className: 'helper', textContent: 'The game itself runs in Dolphin at 60 FPS, with your own disc (galaxy2Disc in .local/settings.json) and your Wii Remote settings.' })));
       } else if (activeTab === 'sunshine') {
         const eng = make('select', {}, new Option('Native PC port (sms.exe — 60/120 FPS, HD)', 'native'), new Option('Dolphin Emulator (Gecko 60 FPS)', 'dolphin'));
         eng.value = state.sunshine.engine || 'native';

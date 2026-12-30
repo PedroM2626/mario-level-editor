@@ -6,7 +6,8 @@ const { Galaxy, modId } = require('../galaxy');
 const wire = require('../public/wire.js');
 const { findings } = require('../play');
 const { createApp } = require('../server');
-const { Second } = require('../galaxy2');
+const { Galaxy2, writeNumber } = require('../galaxy2');
+const start2 = require('../galaxy2-start'), dolphin = require('../dolphin');
 const { split } = require('../overlay');
 const { changes } = require('../stage-data');
 const pak = require('../pak');
@@ -175,59 +176,99 @@ test('tables: written back as they were read', () => {
   assert.deepStrictEqual(bcsv(writeBcsv(read), known).rows, read.rows);
 });
 
-// Galaxy 2 beside Galaxy 1, without reading files: a class both have, one only the second has, and what each can become.
-function twoGames() {
-  const { g, file } = madeUp(), objects = { ...g.facts.objects };
-  for (const [name, kind, form] of [['MoveStep', 'RailMoveObj'], ['Board', 'SimpleMapObj'], ['SwitchCube', 'AreaObj', 'CenterOriginCube'], ['SwitchSphere', 'AreaObj', 'Sphere']]) objects[name.toLowerCase()] = { name, class: kind, form, args: {} };
-  g.facts = { ...g.facts, objects };
-  const s = Object.create(Second.prototype), archives = { NewLift: ['newlift.bdl'], NewRock: ['newrock.bdl', 'newrock.kcl'], NewLava: ['newlava.bdl'], NewGhost: ['newghost.bdl'], NewBridge: ['newbridge.kcl'], NewPlanet: ['newplanet.bdl'],
-    NewCloud: ['newcloud.bdl', 'newcloud.kcl', 'actorinfo/shadow.bcsv'], CloudShadow: ['cloudshadow.bdl'] };
-  Object.assign(s, { first: { objects, planets: new Set(['oldplanet']) }, names: ['G2Home'], made: new Map(), likeOf: new Map([['RailMoveObj', 'MoveStep'], ['SimpleMapObj', 'Board'], ['SimpleClipPartsObj', 'Cover']]), planets: new Map([['newplanet', { PlanetName: 'NewPlanet' }]]),
-    classes: new Map([['newlift', 'RailMoveObj'], ['newrock', 'OnlyInTwo'], ['newlava', 'SimpleClipPartsObj'], ['newghost', 'OnlyInTwo']]), objectFiles: new Map(Object.keys(archives).map(n => [n.toLowerCase(), n])), object: name => new Map(archives[name].map(f => [f, f.endsWith('.bcsv') ? table([['Model', 'text']], [['CloudShadow']]) : null])) });
-  g.facts.columns = { ...g.facts.columns, ...names(['Model']) };
-  return Object.assign(g, { second: s, names: [...g.names, 'G2Home'], own: new Set(), file });
+// The launcher's own reader of the game's archives; the tests that write some need it.
+const rarcFile = path.join(__dirname, '..', '.local', 'sms-launcher-src', 'src', 'archive.js'), rarc = fs.existsSync(rarcFile) ? require(rarcFile) : null, needsLauncher = { skip: rarc ? false : 'the launcher\'s source is not here' };
+// A made-up Galaxy 2 disc folder: one galaxy whose Map and Design archives have tables of the same name, and one zone.
+function secondGame(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'galaxy2-')), file = 'jmp/placement/common/objinfo', place = ['pos_x', 'pos_y', 'pos_z', 'dir_x', 'dir_y', 'dir_z', 'scale_x', 'scale_y', 'scale_z'];
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const columns = [['name', 'text'], ['l_id', 'int'], ['CommonPath_ID', 'short'], ...place.map(n => [n, 'float'])], row = (name, id, x, rail = -1) => [name, id, rail, x, 0, 0, 0, 0, 0, 1, 1, 1];
+  const write = (zone, part, files) => {
+    const tree = { root: { name: 'stage', entries: [] }, syncIds: true }, at = path.join(dir, 'StageData', zone, `${zone}${part}.arc`);
+    for (const [name, data] of Object.entries(files)) rarc.treePut(tree, name, data);
+    fs.mkdirSync(path.dirname(at), { recursive: true });
+    fs.writeFileSync(at, rarc.writeTree(tree));
+  };
+  const point = ['pnt0', 'pnt1', 'pnt2'].flatMap(p => ['x', 'y', 'z'].map(a => [`${p}_${a}`, 'float']));
+  write('HomeGalaxy', 'Map', { [file]: table(columns, [row('Kuribo', 1, 10), row('Lift', 2, 20, 0)]), 'other.bin': Buffer.from('kept as it is'),
+    'jmp/path/commonpathinfo': table([['name', 'text'], ['no', 'short'], ['l_id', 'int']], [['rail', 0, 0]]), 'jmp/path/commonpathpointinfo.0': table([['id', 'short'], ...point], [[0, ...Array(3).fill([20, 0, 0]).flat()], [1, ...Array(3).fill([20, 0, 100]).flat()]]) });
+  write('HomeGalaxy', 'Design', { [file]: table(columns, [row('Lamp', 1, 30)]) });
+  write('HomeGalaxy', 'Scenario', { 'scenariodata.bcsv': table([['ScenarioNo', 'int']], [[1]]) });
+  write('SideZone', 'Map', { [file]: table(columns, [row('Kuribo', 1, 5)]) });
+  const g = Object.create(Galaxy2.prototype), stageDir = path.join(dir, 'StageData');
+  Object.assign(g, { stageDir, objectDir: dir, gameId: 'SB4E01', objectFiles: new Map(), collisions: new Map(), archives: new Map(), keyRules: [], archive: rarc,
+    facts: { columns: names([...columns, ...point].map(c => c[0]).concat('no', 'id', 'ScenarioNo')), objects: {}, physics: [] } });
+  g.names = g.stageNames();
+  return { g, dir, file, rows: (data, at = file) => bcsv(rarc.treeFile(rarc.readTree(data), at).file.data, g.facts.columns).rows };
 }
+const second = extra => ({ format: 'sms-world', game: 'galaxy2', name: 'My test', base: 'HomeGalaxy', edits: {}, added: [], tables: {}, physics: {}, ...extra });
 
-test('Galaxy 2: edits go back to the archive each row came from, in Galaxy 2\'s form', () => {
-  const s = Object.create(Second.prototype), file = 'jmp/placement/common/objinfo', columns = [['name', 'text'], ['l_id', 'int'], ['pos_x', 'float']], known = names(['name', 'l_id', 'pos_x']);
-  const parts = { HomeMap: [['Kuribo', 1, 10], ['Coin', 2, 20]], HomeDesign: [['Lamp', 1, 30]] };
-  // joined as the editor holds them: the second archive's numbers are raised, and one place is shifted
-  const joined = new Map([[file, table(columns, [['Kuribo', 1, 10], ['Coin', 2, 25], ['Lamp', 1001, 30]])]]);
-  Object.assign(s, { columns: known, zones: ['Home'], raw: (zone, part) => parts[zone + part] ? new Map([[file, table(columns, parts[zone + part])]]) : null, stage: () => joined });
-  const { patched } = require('../galaxy');
-  const made = s.edited('G2Home', false, { [file]: { set: [{ where: { l_id: 2 }, values: { pos_x: 26 } }], remove: [{ l_id: 1001 }], add: [{ name: 'Coin', l_id: 7, pos_x: 5, unknown: 1 }] } }, patched);
-  const rows = name => bcsv(made.files.get(name).get(file), known).rows.map(r => [r.name, r.l_id, r.pos_x]);
-  assert.deepStrictEqual([rows('HomeMap'), rows('HomeDesign'), made.notes], [[['Kuribo', 1, 10], ['Coin', 2, 21], ['Coin', 7, 5]], [], []]);
+test('Galaxy 2: a stage is its archives together, and each edit goes back to the one its row came from', needsLauncher, t => {
+  const { g, file, rows } = secondGame(t), lamp = `HomeGalaxy|Design/${file}|0`, goomba = `HomeGalaxy|${file}|0`, at = { position: [1, 2, 3], rotation: [0, 0, 0], scale: [1, 1, 1] };
+  assert.deepStrictEqual(g.names, ['HomeGalaxy', 'SideZone']);
+  const files = g.discFiles(second({ edits: { [lamp]: { transform: at }, [goomba]: { removed: true } }, added: [{ uid: 'a', key: 'objinfo:Lamp', type: 'Lamp', label: 'Lamp', source: { id: lamp }, transform: at }] }));
+  assert.deepStrictEqual([...files.keys()].sort(), ['StageData/HomeGalaxy/HomeGalaxyDesign.arc', 'StageData/HomeGalaxy/HomeGalaxyMap.arc']);
+  assert.deepStrictEqual(rows(files.get('StageData/HomeGalaxy/HomeGalaxyDesign.arc')).map(r => [r.name, r.pos_x]), [['Lamp', 1], ['Lamp', 1]]);
+  const map = files.get('StageData/HomeGalaxy/HomeGalaxyMap.arc');
+  assert.deepStrictEqual(rows(map).map(r => r.name), ['Lift']);
+  assert.strictEqual(rarc.treeFile(rarc.readTree(map), 'other.bin').file.data.toString(), 'kept as it is');
+  assert.strictEqual(g.discFiles(second()).size, 0);
+});
+
+test('Galaxy: an object that closes the game without a rail brings a copy of its rail, and one that always does is left out', needsLauncher, t => {
+  const { g, file, rows } = secondGame(t), lift = `HomeGalaxy|${file}|1`, lamp = `HomeGalaxy|Design/${file}|0`, at = { position: [500, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] };
+  g.alone = key => ({ 'objinfo:Lift': 'rail', 'objinfo:Lamp': 'out' })[key];
+  const level = second({ added: [{ uid: 'a', key: 'objinfo:Lift', type: 'Lift', label: 'Lift', source: { id: lift, fresh: true }, transform: at }, { uid: 'b', key: 'objinfo:Lamp', type: 'Lamp', label: 'Lamp', source: { id: lamp, fresh: true }, transform: at }] });
+  assert.deepStrictEqual(g.leftOut(level), [{ name: 'Lamp', count: 1 }]);
+  const files = g.discFiles(level), map = files.get('StageData/HomeGalaxy/HomeGalaxyMap.arc'), added = rows(map).at(-1);
+  assert.deepStrictEqual([files.size, added.name, added.CommonPath_ID], [1, 'Lift', 1]);
+  assert.deepStrictEqual(rows(map, 'jmp/path/commonpathinfo').map(r => [r.no, r.l_id]), [[0, 0], [1, 1]]);
+  assert.deepStrictEqual(rows(map, 'jmp/path/commonpathpointinfo.1').map(r => [r.pnt0_x, r.pnt0_z]), [[500, 0], [500, 100]]);
+  // a copy made beside the first keeps the rail it has there
+  assert.deepStrictEqual(g.leftOut(second({ added: [{ ...level.added[1], source: { id: lamp } }] })), []);
+});
+
+test('Galaxy: an object that closes the game without a switch gets a number nothing else has', () => {
+  const { g, file } = madeUp(), goomba = `SideZone|${file}|0`, at = { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] };
+  const { row } = g.row(goomba), had = g.row.bind(g);
+  g.row = id => { const found = had(id); return id === goomba ? { ...found, row: { ...row, SW_A: 5 } } : found; };
+  const added = [1, 2].map(i => ({ uid: `u${i}`, key: 'objinfo:Kuribo', type: 'Kuribo', label: 'Kuribo', source: { id: goomba, fresh: true }, transform: at })), level = project({ added }), numbers = () => Object.values(g.patches(level)).flatMap(p => p.add).map(r => r.SW_A);
+  assert.deepStrictEqual(numbers(), [-1, -1]);
+  g.alone = () => 'switch';
+  const [one, two] = numbers();
+  assert.ok(one >= 0 && one < 128 && two >= 0 && two < 128 && one !== two && ![one, two].includes(3));  // 3 is what the stage's own objects have
+  added[0].values = { SW_A: 77 };
+  assert.strictEqual(numbers()[0], 77);
+});
+
+test('Galaxy: the kinds that cannot stand alone are listed in words the editor knows', () => {
+  const list = require('../alone.json');
+  assert.deepStrictEqual(Object.keys(list), ['galaxy', 'galaxy2']);
+  for (const [key, what] of Object.entries({ ...list.galaxy, ...list.galaxy2 })) assert.match(`${key} ${what}`, /^(objinfo|mappartsinfo|planetobjinfo|areaobjinfo|cameracubeinfo|debugmoveinfo|\w+info):\S+ (out|rail|switch|rail switch)$/);
+});
+
+test('Galaxy 2: the start code asks for the stage, and the patch names what it changes', () => {
+  const memory = start2.startPatch({ stage: 'HomeGalaxy', scenario: 3, lives: 9 });
+  assert.deepStrictEqual(memory.map(m => m.at), [0x80001800, 0x80001a00, 0x804b6c50, 0x80453b34]);
+  assert.strictEqual(Buffer.from(memory[1].value, 'hex').toString('latin1', 8, 18), 'HomeGalaxy');
+  assert.strictEqual(memory[2].value, '4BB4ABB1');  // bl 0x80001800
+  assert.throws(() => start2.startPatch({ stage: 'a b' })); assert.throws(() => start2.startPatch({ stage: 'HomeGalaxy', scenario: 0 }));
+  assert.deepStrictEqual(start2.assemble(0x1000, ['top', 0x60000000, ['beq', 'top'], ['bl', 0x2000]]), [0x60000000, 0x4182fffc, 0x48000ff9]);
+  const xml = dolphin.galaxy2Patch({ files: new Map([['StageData/A/AMap.arc', Buffer.alloc(1)]]), memory, folder: '/lv', name: 'A & B' });
+  assert.match(xml, /<file disc="\/StageData\/A\/AMap\.arc" external="\/lv\/StageData\/A\/AMap\.arc"\/>/); assert.match(xml, /A &#38; B/); assert.match(xml, /offset="0x804B6C50" value="4BB4ABB1" original="4800E051"/i);
+});
+
+test('Galaxy 2: a player\'s number is written in its own form and within its limits', () => {
+  const data = Buffer.alloc(16);
+  writeNumber(data, { name: 'a', kind: 'f', at: 0 }, 1, 1.5); writeNumber(data, { name: 'b', kind: 'H', at: 8 }, 0, 65535);
+  assert.deepStrictEqual([data.readFloatBE(4), data.readUInt16BE(8)], [1.5, 65535]);
+  assert.throws(() => writeNumber(data, { name: 'b', kind: 'B', at: 10 }, 0, 256), /from 0 to 255/);
 });
 
 test('stage data: what a level changes, by the game\'s own names', () => {
   const { g, file } = madeUp(), [goomba, coin] = [0, 1].map(i => `HomeGalaxy|${file}|${i}`), at = g.load('HomeGalaxy').objects.find(o => o.id === coin).transform;
   const list = changes(g, 'galaxy', project({ edits: { [goomba]: { removed: true }, [coin]: { transform: at } }, added: [{ key: 'objinfo:Coin', type: 'Coin', label: 'My coin', source: { id: coin } }] }));
   assert.deepStrictEqual(list.map(c => [c.how, c.name]), [['removed', 'Kuribo'], ['changed', 'Coin'], ['added', 'Coin']]);
-});
-
-test('Galaxy 2: what Galaxy 1 makes of each object', () => {
-  const g = twoGames(), how = (name, kind = 'objinfo') => g.support(kind, name);
-  assert.deepStrictEqual([how('Kuribo').how, how('OldPlanet').how, how('NewPlanet').how, how('NewGhost').how, how('NoSuchThing').how], ['same', 'same', 'planet', 'none', 'none']);
-  assert.deepStrictEqual(how('NewLift'), { how: 'like', like: 'MoveStep', type: 'RailMoveObj' });
-  assert.deepStrictEqual([how('NewRock').like, how('NewRock').still, how('NewBridge').how, how('NewLava').like], ['Board', true, 'none', 'Board']);
-  assert.deepStrictEqual(g.archivesOf('NewCloud'), ['NewCloud', 'CloudShadow']);
-});
-
-test('Galaxy 2: areas take Galaxy 1\'s shape names and origins', () => {
-  const g = twoGames(), row = { name: 'SwitchArea', pos_x: 0, pos_y: 100, pos_z: 0, dir_x: 0, dir_y: 0, dir_z: 0, scale_x: 1, scale_y: 2, scale_z: 1 };
-  assert.deepStrictEqual([g.second.area({ ...row, AreaShapeNo: 0 }).name, g.second.area({ ...row, AreaShapeNo: 0 }).pos_y], ['SwitchCube', 1100]);
-  assert.strictEqual(g.second.area({ ...row, AreaShapeNo: 1 }).pos_y, 100);
-  assert.strictEqual(g.second.area({ ...row, AreaShapeNo: 2 }).name, 'SwitchSphere');
-});
-
-test('Galaxy 2: an object keeps only the switches Galaxy 1 gives its class', () => {
-  const g = twoGames(), row = { SW_A: 5, SW_B: 6, SW_APPEAR: 7, CommonPath_ID: 2, Obj_arg0: 1 };
-  // the made-up stages of Galaxy 1 give Kuribo switch A, and nothing to the others
-  assert.deepStrictEqual(g.fitting('objinfo', { name: 'Kuribo', ...row }), { name: 'Kuribo', ...row, SW_B: -1 });
-  assert.deepStrictEqual(g.fitting('objinfo', { name: 'NewLift', ...row }), { name: 'NewLift', ...row, SW_A: -1, SW_B: -1 });
-  assert.deepStrictEqual(g.fitting('objinfo', { name: 'NewRock', ...row }), { name: 'NewRock', SW_A: -1, SW_B: -1, SW_APPEAR: 7, CommonPath_ID: -1, Obj_arg0: -1 });
-  assert.deepStrictEqual(g.fitting('areaobjinfo', { name: 'SwitchCube', ...row }), { name: 'SwitchCube', ...row });
 });
 
 test('play: converted objects are added to the game\'s store of a level', t => {

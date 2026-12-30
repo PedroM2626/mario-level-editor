@@ -57,6 +57,7 @@ async function play({ id, install, pak, root, importer, library, build, hidden =
     await wait(200);
     if (failed) throw failed;
     const text = fs.readFileSync(log, 'utf8'), again = text.lastIndexOf('handing over to a new process'), now = text.slice(Math.max(0, again)), found = findings(check);
+    if (now.includes('safe start: every mod is off')) throw new Error('The game started without your level: the Shift key was held, which turns every mod off. Close it, let go of Shift and play again.');
     if (text.includes('the game is already running')) throw new Error('Nebula is already open. Close it, then play again.');
     const errors = (found || []).filter(f => f.error);
     if (errors.length || text.includes('THIS MOD HAS ERRORS')) throw new Error(`The game refused the level: ${errors.map(e => e.words).join(' · ') || 'see its Mods page'}`);

@@ -1,5 +1,5 @@
 'use strict';
-// Multi-stage pack / campaign export across all 4 games.
+// Multi-stage pack / campaign export across all 5 games.
 // Merges multiple edited stage projects into a single Nebula mod, sm64coopdx Lua pack,
 // patched ROM (best-effort per stage), or Sunshine .szs bundle.
 const fs = require('fs'), path = require('path');
@@ -121,6 +121,14 @@ function exportPack({ game, projects, lib, outDir, code, name, kind = 'default' 
   if (game === 'galaxy') {
     const res = exportGalaxyPack({ projects, lib, outDir, code, name: packName });
     return { ...res, message: `Exported Galaxy pack ${outDir} (${res.stages} stages, ${res.tables} tables${res.conflicts.length ? `, ${res.conflicts.length} merged table overlap(s)` : ''}).` };
+  }
+  if (game === 'galaxy2') {
+    // Whole files of the disc: where two stages change the same one, the later stage's stays.
+    const files = new Map(), conflicts = [];
+    for (const project of projects) for (const [at, data] of lib.discFiles(project)) { if (files.has(at) && !files.get(at).equals(data)) conflicts.push(at); files.set(at, data); }
+    if (!files.size) throw new Error('These levels change nothing yet.');
+    require('./dolphin').exportRiivolution({ folder: outDir, id: path.basename(outDir), name: packName, files });
+    return { folder: outDir, stages: projects.length, files: files.size, conflicts, message: `Exported Galaxy 2 pack ${outDir} (${projects.length} stages, ${files.size} files). It holds files of your disc: keep it to yourself.${conflicts.length ? ` More than one stage changes ${[...new Set(conflicts)].join(', ')}: the last one's is in the pack.` : ''}` };
   }
   fs.mkdirSync(outDir, { recursive: true });
   if (game === 'sm64' && kind !== 'rom') {

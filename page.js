@@ -12,14 +12,14 @@ const CHANGES = [
   ['model: object.model, note: object.note, name: object.name, transform: cloneTransform(object.transform) } };', 'model: object.model, note: object.note, name: object.name, ...window.smsGalaxy.carried(object, project), transform: cloneTransform(object.transform) } };'],
   ['model: object.model, note: object.note, transform: t };', 'model: object.model, note: object.note, ...window.smsGalaxy.carried(object, project), transform: t };'],
   // Galaxy's projects have table and physics changes
-  ["retextures: {}, wires: [], sun: '' };", "retextures: {}, wires: [], sun: '', ...(levels.game === 'galaxy' ? { game: 'galaxy', tables: {}, physics: {} } : window.smsGalaxy.plain ? { game: levels.game } : {}) };"],
-  ["project.wires = []; project.sun = '';", "project.wires = []; project.sun = ''; delete project.challenge; delete project.sky; delete project.lives; delete project.retry; if (levels.game === 'galaxy') { project.tables = {}; project.physics = {}; } else { delete project.tables; delete project.physics; } delete project.physics2; delete project.ownModels;"],
+  ["retextures: {}, wires: [], sun: '' };", "retextures: {}, wires: [], sun: '', ...(/^galaxy/.test(levels.game) ? { game: levels.game, tables: {}, physics: {} } : window.smsGalaxy.plain ? { game: levels.game } : {}) };"],
+  ["project.wires = []; project.sun = '';", "project.wires = []; project.sun = ''; delete project.challenge; delete project.sky; delete project.lives; delete project.retry; if (/^galaxy/.test(levels.game)) { project.tables = {}; project.physics = {}; } else { delete project.tables; delete project.physics; } delete project.physics2; delete project.ownModels;"],
   // what the Show menu and the star filter leave out
   ['if (hiddenIds().has(object.id)) return false;', 'if (hiddenIds().has(object.id) || window.smsGalaxy.hides(object)) return false;'],
   ['const every = objects().filter(object => object.transform), all', 'const every = objects().filter(object => object.transform && !window.smsGalaxy.hides(object)), all'],
   // things stand on the surface they are put on, whichever way it faces
-  ['rotation: [0, ghostYaw, 0], scale: [...(item.scale || [1, 1, 1])] } };', "rotation: levels.game === 'galaxy' ? window.smsGalaxy.standing(hit.normal, ghostYaw) : [0, ghostYaw, 0], scale: [...(item.scale || [1, 1, 1])] } };"],
-  ['ghost.rotation.set(0, ghostYaw * DEG, 0); ghost.scale', "ghost.rotation.set(...(levels.game === 'galaxy' ? window.smsGalaxy.standing(hit.normal, ghostYaw) : [0, ghostYaw, 0]).map(v => v * DEG), 'ZYX'); ghost.scale"],
+  ['rotation: [0, ghostYaw, 0], scale: [...(item.scale || [1, 1, 1])] } };', "rotation: /^galaxy/.test(levels.game) ? window.smsGalaxy.standing(hit.normal, ghostYaw) : [0, ghostYaw, 0], scale: [...(item.scale || [1, 1, 1])] } };"],
+  ['ghost.rotation.set(0, ghostYaw * DEG, 0); ghost.scale', "ghost.rotation.set(...(/^galaxy/.test(levels.game) ? window.smsGalaxy.standing(hit.normal, ghostYaw) : [0, ghostYaw, 0]).map(v => v * DEG), 'ZYX'); ghost.scale"],
   // planets, ground and sky are moved by their arrows only, not by dragging them
   ['    if (picked) {\n      const object = objectById(picked.id);', '    if (picked && !objectById(picked.id)?.fixed) {\n      const object = objectById(picked.id);'],
   // Sunshine's own: plain levels, stages with only their ground, the fly-in points
@@ -89,7 +89,7 @@ const GALAXY_TOOLS = `<button id="gx-settings" class="subtle" title="Stage skybo
 <button id="gx-challenge" class="subtle" title="Modes for the whole stage, and a randomizer with a seed">Modes and randomizer</button>
 <button id="gx-own-model" class="subtle gx-sm64" title="Import a .glb or .obj model with solid ground into this course">Add .glb/.obj</button>
 <label class="world-level-picker gx-who"><span>Play as</span><select id="gx-character" aria-label="Who plays"><option>Mario</option><option>Luigi</option><option>Wario</option><option>Yoshi</option></select></label>
-<label class="world-check gx-galaxy" title="Play in game lets a program on this computer move the player (/api/eval, mle_eval.py)"><input id="gx-eval" type="checkbox"><span>Eval</span></label>
+<label class="world-check gx-nebula" title="Play in game lets a program on this computer move the player (/api/eval, mle_eval.py)"><input id="gx-eval" type="checkbox"><span>Eval</span></label>
 <div class="gx-tools">
   <label class="world-level-picker gx-only"><span>Star</span><select id="gx-star" aria-label="Show the layers of one star"></select></label>
   <button id="gx-show" class="subtle gx-galaxy" popovertarget="gx-show-menu">Show</button>
@@ -112,12 +112,13 @@ function page(launcher) {
   section = put(section, '<button id="world-revert"', '<div id="gx-stage-opts"></div><button id="world-revert"');
   section = put(section, '<div id="world-piece-fields"', `${PROPERTIES}<div id="world-piece-fields"`);
   section = put(section, '<div id="world-export-menu" class="world-menu world-export-menu" popover>', `<div id="world-export-menu" class="world-menu world-export-menu" popover>
-    <button class="world-menu-item gx-galaxy" data-world-export="mod"><strong>Nebula mod (folder)</strong><small>Table patches Nebula loads over your own game. Nothing of the game is in it.</small></button>
+    <button class="world-menu-item gx-nebula" data-world-export="mod"><strong>Nebula mod (folder)</strong><small>Table patches Nebula loads over your own game. Nothing of the game is in it.</small></button>
+    <button class="world-menu-item gx-dolphin" data-world-export="riivolution"><strong>Riivolution patch (folder)</strong><small>The changed files, for Dolphin or a Wii with your own disc. It holds files of the game: keep it to yourself.</small></button>
     <button class="world-menu-item gx-rom" data-world-export="rom"><strong>Whole ROM</strong><small>Your own cartridge with the level in it, for any emulator. It holds the whole game: keep it to yourself.</small></button>
     <button id="gx-export-pack" type="button" class="world-menu-item"><strong>Export pack (multi-stage)</strong><small>Merge multiple saved stages of this game into one mod, Lua pack, ROM, or archive folder.</small></button>`);
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Mario level editor</title>
 <link rel="stylesheet" href="/src/style.css"><link rel="stylesheet" href="/public/editor.css"></head><body>
-<header class="gx-header"><strong>Mario level editor</strong><div class="gx-games" role="group" aria-label="Game"><button data-game="galaxy">Super Mario Galaxy</button><button data-game="sunshine">Super Mario Sunshine</button><button data-game="sm64">Super Mario 64</button><button data-game="sm64ds">Super Mario 64 DS</button></div><span id="gx-notice"></span></header>
+<header class="gx-header"><strong>Mario level editor</strong><div class="gx-games" role="group" aria-label="Game"><button data-game="galaxy">Super Mario Galaxy</button><button data-game="galaxy2">Super Mario Galaxy 2</button><button data-game="sunshine">Super Mario Sunshine</button><button data-game="sm64">Super Mario 64</button><button data-game="sm64ds">Super Mario 64 DS</button></div><span id="gx-notice"></span></header>
 <main>${section.replace(' hidden>', '>')}</main>${DIALOG}
 <script src="/public/wire.js"></script><script src="/public/shim.js"></script><script src="/src/world-build.js"></script><script src="/public/galaxy-panel.js"></script><script src="/public/challenge-panel.js"></script><script type="module" src="/src/world-editor.js"></script></body></html>`;
 }

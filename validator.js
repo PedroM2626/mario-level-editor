@@ -37,19 +37,24 @@ function validateGalaxy(lib, project) {
   }
 
   // Gather active objects with effective switch values & rail IDs per zone.
+  // The game's own objects are as the game has them: only what the project changed can be wrong.
+  const originalWriters = new Map(), touched = id => Object.keys(edits[id]?.values || {}).length > 0;
+  // Switches from 1000 on are the whole galaxy's, not one zone's.
+  const place = (zone, value) => value >= 1000 ? '' : zone, put = (map, zone, value) => { const at = place(zone, value); if (!map.has(at)) map.set(at, new Set()); map.get(at).add(value); };
   const writersByZone = new Map();
   const readersByZone = new Map();
   const gravVols = [];
   const activeObjs = [];
 
   for (const o of loaded.objects || []) {
-    if (edits[o.id]?.removed) continue;
     const zName = o.zoneName || base;
     const t = edits[o.id]?.transform || o.transform;
     const row = o.row || (() => { try { return lib.row(o.id)?.row || {}; } catch (_) { return {}; } })();
+    if (o.table && o.table !== 'rail') for (const col of SWITCH_WRITERS) if (typeof row[col] === 'number' && row[col] >= 0) put(originalWriters, zName, row[col]);
+    if (edits[o.id]?.removed) continue;
     const vals = { ...row, ...(edits[o.id]?.values || {}) };
 
-    activeObjs.push({ id: o.id, label: o.label || o.type, table: o.table, zoneName: zName, transform: t, vals, name: row.name || o.name || '', model: o.model });
+    activeObjs.push({ id: o.id, label: o.label || o.type, table: o.table, zoneName: zName, transform: t, vals, name: row.name || o.name || '', model: o.model, own: !touched(o.id) });
 
     if (o.table === 'planetobjinfo' && (String(o.model || '').startsWith('vol|gravity') || /gravity/i.test(o.name || o.type || ''))) {
       gravVols.push({ id: o.id, pos: t.position, scale: t.scale, label: o.label || o.type });
@@ -59,15 +64,14 @@ function validateGalaxy(lib, project) {
       for (const col of SWITCH_WRITERS) {
         const v = vals[col];
         if (typeof v === 'number' && v >= 0) {
-          if (!writersByZone.has(zName)) writersByZone.set(zName, new Set());
-          writersByZone.get(zName).add(v);
+          put(writersByZone, zName, v);
         }
       }
       for (const col of SWITCH_READERS) {
         const v = vals[col];
         if (typeof v === 'number' && v >= 0) {
           if (!readersByZone.has(zName)) readersByZone.set(zName, []);
-          readersByZone.get(zName).push({ id: o.id, label: o.label || o.type, col, val: v });
+          readersByZone.get(zName).push({ id: o.id, label: o.label || o.type, col, val: v, own: !touched(o.id) });
         }
       }
     }
@@ -77,13 +81,14 @@ function validateGalaxy(lib, project) {
     const zName = add.zone || base;
     let srcRow = {};
     try { srcRow = lib.row(add.source.id)?.row || {}; } catch (_) {}
+    // one from elsewhere comes without its links, as it is written
+    if (typeof lib.isBare === 'function' && lib.isBare(add, zName)) srcRow = Object.fromEntries(Object.entries(srcRow).filter(([name]) => !SWITCH_WRITERS.includes(name) && !SWITCH_READERS.includes(name) && name !== 'CommonPath_ID'));
     const vals = { ...srcRow, ...(add.values || {}) };
     activeObjs.push({ id: add.uid, label: add.label || add.type, table: add.table || 'objinfo', zoneName: zName, transform: add.transform, vals, name: srcRow.name || add.name || '', model: add.model });
     for (const col of SWITCH_WRITERS) {
       const v = vals[col];
       if (typeof v === 'number' && v >= 0) {
-        if (!writersByZone.has(zName)) writersByZone.set(zName, new Set());
-        writersByZone.get(zName).add(v);
+        put(writersByZone, zName, v);
       }
     }
     for (const col of SWITCH_READERS) {
@@ -97,9 +102,9 @@ function validateGalaxy(lib, project) {
 
   // 1. Orphan switch readers
   for (const [zName, list] of readersByZone) {
-    const writers = writersByZone.get(zName) || new Set();
     for (const r of list) {
-      if (!writers.has(r.val)) {
+      const has = map => Boolean(map.get(place(zName, r.val))?.has(r.val));
+      if (!has(writersByZone) && !(r.own && !has(originalWriters))) {
         items.push({ severity: 'warning', code: 'orphan-switch', objectId: r.id, message: `${r.label} reads ${r.col}=${r.val} in ${zName}, but no object in that zone activates switch ${r.val}.` });
       }
     }
@@ -108,7 +113,7 @@ function validateGalaxy(lib, project) {
   // 2. Missing rail references
   for (const o of activeObjs) {
     const rid = o.vals.CommonPath_ID;
-    if (typeof rid === 'number' && rid >= 0 && o.table !== 'rail') {
+    if (typeof rid === 'number' && rid >= 0 && o.table !== 'rail' && !o.own) {
       const zoneRails = railsByZone.get(o.zoneName);
       if (zoneRails && !zoneRails.has(rid)) {
         items.push({ severity: 'error', code: 'missing-rail', objectId: o.id, message: `${o.label} references CommonPath_ID=${rid}, which does not exist in ${o.zoneName}.` });
@@ -141,15 +146,9 @@ function validateGalaxy(lib, project) {
     }
   }
 
-  // 4. Galaxy 2 unsupported objects
-  if (typeof lib.support === 'function') {
-    for (const o of activeObjs) {
-      if (!o.table || o.table === 'rail' || !o.name) continue;
-      const sup = lib.support(o.table, o.name);
-      if (sup?.how === 'none') {
-        items.push({ severity: 'warning', code: 'g2-unsupported', objectId: o.id, message: `${o.label} (${o.name}) only exists in Galaxy 2; Galaxy 1's engine leaves it out.` });
-      }
-    }
+  // 4. Added objects the game closes for (Play and Export leave them out)
+  if (typeof lib.closes === 'function') {
+    for (const add of added) if (lib.closes(add, project)) items.push({ severity: 'error', code: 'closes-game', objectId: add.uid, message: `${add.label || add.type} closes the game when it is added on its own: Play and Export leave it out.` });
   }
 
   return makeReport(items);
@@ -264,7 +263,7 @@ function validateSunshine(_lib, project) {
 
 function validateStage(game, lib, project) {
   if (!project || !project.base) return makeReport([{ severity: 'error', code: 'no-stage', message: 'No stage is open.' }]);
-  if (game === 'galaxy') return validateGalaxy(lib, project);
+  if (/^galaxy/.test(game)) return validateGalaxy(lib, project);
   if (game === 'sm64') return validateSm64(lib, project);
   if (game === 'sm64ds') return validateSm64ds(lib, project);
   if (game === 'sunshine') return validateSunshine(lib, project);
