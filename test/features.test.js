@@ -565,6 +565,7 @@ test('page: editorScript patches launcher world-editor.js cleanly if present', t
   assert.ok(patched.includes('function setLines(groups)'));
   assert.ok(patched.includes('liveMoveObject'));
   assert.ok(patched.includes('moveNode(id, pos, rot)'));
+  assert.ok(patched.includes("$('world-save-copy')") && patched.includes('project.name = name;  // undo'));
 });
 
 // --- Orbit integration: playerPhysicsSummary + port default ---

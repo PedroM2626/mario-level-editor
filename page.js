@@ -26,6 +26,9 @@ const CHANGES = [
   ['  select.append(fresh);', "  if (!window.smsGalaxy.plain) select.append(fresh);"],
   ['for (const scene of world.scenes) group.append(new Option(levels.scenes[scene].label, scene), new Option(', "for (const scene of world.scenes) if (window.smsGalaxy.plain) group.append(new Option(levels.scenes[scene].label, scene)); else group.append(new Option(levels.scenes[scene].label, scene), new Option("],
   ['catalogBase = withFlyInPoints(withStagePieces(await window.sms.worldCatalog()));', "catalogBase = window.smsGalaxy.plain ? await window.sms.worldCatalog() : withFlyInPoints(withStagePieces(await window.sms.worldCatalog()));"],
+  // undo changes the level, not its name: after Save as copy it would give the copy the name of the first
+  ["  const file = project.file;\n  to.push(JSON.stringify(project));", "  const { file, name } = project;\n  to.push(JSON.stringify(project));"],
+  ["  project.file = file;  // undo changes the level, not where it's saved", "  project.file = file; project.name = name;  // undo changes the level, not where it's saved"],
   ['function renderInspector() {', 'function renderInspector() {\n  window.smsGalaxy.inspect();'],
   // O(1) live marker transform update + draggable live Mario in 3D view
   ['function objectById(id) { return objects().find(object => object.id === id) || null; }',
@@ -38,6 +41,21 @@ const CHANGES = [
     "moveNode(id, pos, rot) { const e = nodes.get(id); if (!e) return false; e.root.position.set(pos[0], pos[1], pos[2]); if (rot) e.root.rotation.set(rot[0] * DEG, rot[1] * DEG, rot[2] * DEG, 'ZYX'); return true; },\n    setLines,\n    getCamera: () => ({ position: camera.position.toArray(), yaw: look.yaw, pitch: look.pitch }),"],
 ];
 const EXPORTS = `
+// The level as it is now goes to a file of its own, and editing goes on in it; the one it came from stays as it was last saved.
+$('world-save-copy').addEventListener('click', async event => {
+  const button = event.currentTarget;
+  if (!project || button.disabled) return;
+  button.disabled = true;
+  try {
+    const whole = wholeProject(), taken = new Set((await window.sms.worldProjects()).map(p => p.name)), stem = whole.name.replace(/ copy( \\d+)?$/, '');
+    let name; for (let n = 1; !name || taken.has(name) || name === whole.name; n++) { const end = n > 1 ? ' copy ' + n : ' copy'; name = stem.slice(0, 60 - end.length) + end; }
+    const { file } = await window.sms.worldSave({ ...whole, name, file: undefined });
+    if (parentLevel) { parentLevel.file = file; parentLevel.project.name = name; } else { project.file = file; project.name = name; $('world-name').value = name; }
+    dirty = false;
+    syncButtons();
+    flash('Saved a copy: “' + name + '”. You are editing the copy now.');
+  } catch (error) { flash(error.message || String(error), true); } finally { button.disabled = false; }
+});
 let liveMarioObj = null, liveDragUntil = 0;
 window.smsEditor = {
   get level() { return level; }, get levels() { return levels; }, get project() { return project; }, get dirty() { return dirty; }, get selected() { return selected && level ? objectById(selected) : null; },
@@ -109,6 +127,7 @@ function page(launcher) {
   let section = html.slice(from, to + 10);
   section = put(section, '<select id="world-level"', '<span class="gx-stage-combo"><input id="gx-level-search" class="gx-level-search" type="search" placeholder="Choose or search stage…" autocomplete="off" spellcheck="false" aria-label="Choose or search stage"></span><select id="world-level" hidden');
   section = put(section, '<span class="world-toolbar-spacer"></span>', `${GALAXY_TOOLS}<span class="world-toolbar-spacer"></span>`);
+  section = put(section, '<button id="world-export" ', '<button id="world-save-copy" class="subtle" title="Save as a new level and go on in it. The level you opened stays as it was last saved.">Save as copy</button><button id="world-export" ');
   section = put(section, '<button id="world-revert"', '<div id="gx-stage-opts"></div><button id="world-revert"');
   section = put(section, '<div id="world-piece-fields"', `${PROPERTIES}<div id="world-piece-fields"`);
   section = put(section, '<div id="world-export-menu" class="world-menu world-export-menu" popover>', `<div id="world-export-menu" class="world-menu world-export-menu" popover>

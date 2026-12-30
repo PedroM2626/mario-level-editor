@@ -13,6 +13,7 @@ Open it with `level-editor.bat`, or `node server.js` and http://127.0.0.1:8770 (
 | What | Where |
 | --- | --- |
 | Searchable stage selector across all worlds and games | Toolbar > Search stage |
+| Save writes over the level you opened or saved before; Save as copy makes a new one and goes on in it | Toolbar > Save, Save as copy |
 | Stage background / skybox switcher (Galaxy 1+2, SM64, SM64 DS; Sunshine uses Sun lighting), starting lives (1–99, game default 4), and Return to stage on Game Over | Stage inspector > Stage rules & background |
 | Skip the introduction of a stage, the flight of the camera and the player's arrival (Galaxy 1+2) | Stage inspector > Stage rules & background |
 | Slow-motion button (Galaxy 2): only what has its number, or the whole map, at a speed of your choice | Inspector of a Hip Drop Timer Switch |
