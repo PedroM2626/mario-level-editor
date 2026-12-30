@@ -417,6 +417,13 @@ test('sm64ds-60: objects without half steps take whole ones every other tick, at
   for (const id of Object.keys(SMOOTH)) assert.strictEqual(at(id), 256, `object ${id} runs every tick`);
   for (const id of [3, 334, 335, 346]) assert.strictEqual(at(id), 256, `${id} is not part of the course`);
   assert.deepStrictEqual([at(29), at(200), at(276)], [0x8000 | 64, 0x8000 | 192, 0x8000 | 128]);
+  // At 30 Hz only the paces count, and only what they need is changed.
+  const slow = table({ kinds, ground: 3, logic60: false }), { build } = require('../sm64ds-60'), rush = build(0x20000000, { kinds, ground: 3, logic60: false });
+  assert.deepStrictEqual([29, 191, 200, 288].map(id => slow.readUInt16LE(id * 2)), [768, 256, 256, 256]);
+  assert.strictEqual(rush.changes.length, 1);
+  // A second turn in one tick first takes the object off the lists of shadows and of what can be hit, or they never end.
+  for (const code of [rush.code, build(0x20000000).code]) for (const list of ['38f5e111', '14d3e111']) assert.ok(code.includes(Buffer.from(`a1${list}`, 'hex')) && code.includes(Buffer.from(`a3${list}`, 'hex')));
+  assert.strictEqual(build(0x20000000, { kinds, ground: 0.5, logic60: false }).changes.length, 3); // shadows stay over skipped turns
   assert.strictEqual(table({ enemy: 1000, kinds }).readUInt16LE(400), 0xffff); // never spills into the whole-step bit
 });
 

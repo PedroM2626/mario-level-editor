@@ -150,7 +150,7 @@ function runningGame() {
   return EXE;
 }
 
-// Patch player jump/run/strength tables and inject runtime x86 hooks (gravity, groundPace, enemyPace) in walk_window.exe RAM.
+// Patch player jump/run/strength tables and inject the runtime x86 hook for gravity in walk_window.exe RAM.
 function applyRamPhysics(liveMem, ds, physics, game = EXE) {
   if (!liveMem || !fs.existsSync(liveMem) || !physics || !Object.keys(physics).length) return { applied: 0, hooked: false };
   const cmds = [];
@@ -173,12 +173,11 @@ function applyRamPhysics(liveMem, ds, physics, game = EXE) {
     strKeys.forEach((k, i) => b.writeUInt16LE(physics[k]?.[0] !== undefined ? Math.max(1, Math.min(65535, Math.round(physics[k][0] * 4096))) : def[i], i * 2));
     cmds.push(`swrite ${game} 0 ${b.toString('hex')}`);
   }
-  // 3. Runtime x86 hooks for gravity, groundPace (moving platforms), and enemyPace (enemies)
-  const grav = physics.gravity?.[0] ?? 1, ground = physics.groundPace?.[0] ?? 1, enemy = physics.enemyPace?.[0] ?? 1;
-  const wantsHook = grav !== 1 || ground !== 1 || enemy !== 1;
+  // 3. Runtime x86 hook for gravity
+  const grav = physics.gravity?.[0] ?? 1, wantsHook = grav !== 1;
   if (wantsHook && ds?.kinds) {
     const kindsHex = Buffer.from(ds.kinds()).toString('hex');
-    cmds.push(`tangohook ${game} ${Math.round(grav * 256)} ${Math.round(ground * 256)} ${Math.round(enemy * 256)} ${kindsHex}`);
+    cmds.push(`tangohook ${game} ${Math.round(grav * 256)} 256 256 ${kindsHex}`);
   }
   if (!cmds.length) return { applied: 0, hooked: false };
   cmds.push('quit');
@@ -241,16 +240,16 @@ async function playNative({ program, liveMem = '', ds, project, star = 1, charac
   const pid = await start(program, [], { name: 'walk_window.exe', setting: 'sm64dsPort', cwd: assetRoot, env, wait: 2200 });
   opened = pid;
   const game = runningGame();
-  // With 60 Hz logic the paces go into its own rule for whose turn it is; the hook then only changes gravity.
-  const ground = project.physics?.groundPace?.[0] ?? 1, enemy = project.physics?.enemyPace?.[0] ?? 1;
-  const sixty = logic60 ? require('./sm64ds-60').enable(liveMem, { kinds: ds.kinds(), ground, enemy }, game) : null;
-  const phys = applyRamPhysics(liveMem, ds, sixty?.on ? { ...project.physics, groundPace: [1], enemyPace: [1] } : project.physics, game);
-  const paced = sixty?.on && (ground !== 1 || enemy !== 1);
+  // The paces go into the rule for whose turn it is (sm64ds-60.js), at 60 or 30 Hz; the hook of live_mem only changes gravity.
+  const ground = project.physics?.groundPace?.[0] ?? 1, enemy = project.physics?.enemyPace?.[0] ?? 1, paced = ground !== 1 || enemy !== 1;
+  const rule = logic60 || paced ? require('./sm64ds-60').enable(liveMem, { kinds: ds.kinds(), ground, enemy, logic60 }, game) : null;
+  const phys = applyRamPhysics(liveMem, ds, project.physics, game);
   const notes = [];
   if (sections) notes.push(`${sections} LVLM section${sections === 1 ? '' : 's'}`);
   if (phys.applied) notes.push(`${phys.applied} speed/jump table${phys.applied === 1 ? '' : 's'}`);
-  if (phys.hooked || paced) notes.push('gravity/platform/enemy pace hooked in RAM');
-  if (sixty) notes.push(sixty.on ? 'real 60 Hz logic (prototype)' : `still 30 Hz logic: ${sixty.why}`);
+  if (phys.hooked) notes.push('gravity hooked in RAM');
+  if (paced) notes.push(rule.on ? 'platform/enemy pace set' : `platform/enemy pace not set: ${rule.why}`);
+  if (logic60) notes.push(rule.on ? 'real 60 Hz logic (prototype)' : `still 30 Hz logic: ${rule.why}`);
   return { pid, message: `SM64 DS Native PC Port (Tango HD) opened${notes.length ? `: ${notes.join(', ')}` : ''}.` };
 }
 
